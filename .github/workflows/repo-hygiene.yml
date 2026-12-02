@@ -1,0 +1,31 @@
+name: Repository Hygiene
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene:
+    name: Check repo hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify no .env secrets committed
+        run: |
+          if git ls-files | grep -E '(^|/)\.env($|\.(?!example$))'; then
+            echo "ERROR: .env file tracked in git!"
+            exit 1
+          fi
+
+      - name: Verify required governance files exist
+        run: |
+          for f in AGENTS.md README.md LICENSE CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md; do
+            test -f "$f" || { echo "Missing required file: $f"; exit 1; }
+          done
