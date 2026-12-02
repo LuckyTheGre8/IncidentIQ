@@ -1,0 +1,79 @@
+# IncidentIQ
+
+**IncidentIQ** is an open-source incident management and observability investigation platform for software services. It ingests alerts from Prometheus/Alertmanager, groups related signals into incidents, correlates telemetry across metrics, logs, traces, and deployments, and provides an advisory, evidence-linked AI investigation workflow.
+
+> **Project status:** Early foundation (CP-01). Core services, local Docker Compose orchestration, and application code are being built incrementally according to [AGENTS.md](AGENTS.md).
+
+---
+
+## Core Capabilities (v1 Target)
+
+- **Reliable Alert Intake:** Authenticated Alertmanager webhook ingestion with payload validation, stable fingerprinting, idempotent persistence, and durable job processing.
+- **Incident Lifecycle Management:** Explicit, audited state machine (`open -> acknowledged -> investigating -> resolved -> closed`) with severity mapping, ownership, and timelines.
+- **Deterministic Correlation:** Rule-based alert grouping, service topology dependency mapping, and deployment/change-event proximity correlation.
+- **Bounded Evidence Adapters:** Tenant-scoped, time-bounded, redacted queries against Prometheus (metrics), Loki (logs), and Tempo (traces).
+- **Advisory AI Investigation:** Separate Python/FastAPI service that analyzes a redacted evidence package and returns schema-validated hypotheses, evidence IDs, uncertainty bands, and read-only verification steps. No autonomous remediation.
+- **Reliability Analytics & Simulation:** Documented SLI/SLO compliance, MTTD/MTTA/MTTR metrics, and an isolated Failure Simulation Lab for end-to-end verification.
+
+---
+
+## High-Level Architecture
+
+IncidentIQ uses a **modular monolith** for the Go control plane, a **separate Python AI service**, and **external observability backends** orchestrated via OpenTelemetry:
+
+- **React + TypeScript Web UI:** Operator console for overview, incidents, timeline/evidence inspection, topology, reliability reports, and settings.
+- **Go Control Plane (`backend/`):** Owns product state, auth/RBAC, multi-tenant organization boundaries, alert intake, incident lifecycle, correlation, evidence queries, SLOs, and audit logging.
+- **PostgreSQL:** Authoritative relational store for product state, idempotency records, durable jobs/outbox, and audit events.
+- **Python AI Service (`ai-engine/`):** Stateless, advisory-only investigation service with strict input/output schemas, prompt-injection guardrails, and configurable OpenAI-compatible local inference (e.g., LM Studio) plus deterministic mock provider for tests.
+- **Observability Stack (`observability/`):** OpenTelemetry Collector routing OTLP metrics, logs, and traces to Prometheus, Loki, and Tempo, with Alertmanager delivering webhook alerts to IncidentIQ.
+
+See [docs/architecture/system-architecture.md](docs/architecture/system-architecture.md) for system context and container diagrams, and [docs/architecture/v1-scope-and-requirements.md](docs/architecture/v1-scope-and-requirements.md) for explicit v1 scope and non-goals.
+
+---
+
+## Repository Structure
+
+Directories are added incrementally as each component is implemented:
+
+```text
+incidentiq/
+├── AGENTS.md           # Authoritative engineering specification and 120-commit roadmap
+├── CHANGELOG.md        # Release and milestone history
+├── CODE_OF_CONDUCT.md  # Community standards
+├── CONTRIBUTING.md     # Contribution workflow, conventions, and quality gates
+├── LICENSE             # MIT License
+├── README.md           # Project overview and quick-start intent
+├── SECURITY.md         # Vulnerability reporting and security boundaries
+├── docs/               # Architecture, ADRs, API, security, operations, and user guides
+└── .github/            # Code ownership, PR templates, and CI workflows
+```
+
+Planned top-level modules (added in upcoming checkpoints): `backend/` (Go), `ai-engine/` (Python/FastAPI), `frontend/` (React/TypeScript), `demo/` (instrumented services & Failure Simulation Lab), `observability/` (OTel, Prometheus, Alertmanager, Loki, Tempo, Grafana), and `deploy/` (Docker & Kubernetes).
+
+---
+
+## Quick-Start Intent
+
+IncidentIQ is designed so a developer can clone the repository and run the full local stack with Docker Compose:
+
+1. Copy `.env.example` to `.env` and configure local development variables *(added in CP-02)*.
+2. Start PostgreSQL, observability backends, demo services, Go control plane, Python AI service, and React UI via `docker compose up` / `make` targets *(added incrementally in CP-02 through CP-19)*.
+3. Trigger a deterministic failure scenario in the isolated demo environment and inspect the resulting incident, correlated evidence, and AI investigation.
+
+---
+
+## Documentation & Governance
+
+- [Master Engineering Specification](AGENTS.md)
+- [v1 Scope, Users, and Non-Goals](docs/architecture/v1-scope-and-requirements.md)
+- [System Architecture & Diagrams](docs/architecture/system-architecture.md)
+- [Architecture Decision Records (ADRs)](docs/adr/README.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+
+---
+
+## License
+
+IncidentIQ is licensed under the [MIT License](LICENSE).
