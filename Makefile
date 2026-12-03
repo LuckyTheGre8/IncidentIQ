@@ -2,7 +2,7 @@
 
 COMPOSE := docker compose
 
-.PHONY: help env check-env compose-config up up-redis down ps logs psql redis-cli reset verify-hygiene
+.PHONY: help env check-env compose-config up up-redis down ps logs psql redis-cli reset verify-hygiene backend-fmt backend-vet backend-test backend-build
 
 help: ## Show available IncidentIQ development tasks
 	@echo "IncidentIQ development tasks:"
@@ -60,3 +60,16 @@ reset: check-env ## DESTRUCTIVE: stop services and delete local database/cache v
 
 verify-hygiene: ## Run repository hygiene and markdown link checks
 	@python3 scripts/verify_hygiene.py
+
+backend-fmt: ## Format Go backend source files with gofmt
+	@cd backend && gofmt -w .
+
+backend-vet: ## Run go vet across the Go backend
+	@cd backend && go vet ./...
+
+backend-test: ## Run Go backend unit tests
+	@cd backend && go test -v ./...
+
+backend-build: ## Build the Go backend API binary into bin/
+	@mkdir -p bin
+	@cd backend && go build -o ../bin/incidentiq-api ./cmd/api
