@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-incidentiq}
+      POSTGRES_USER: ${POSTGRES_USER:-incidentiq_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-incidentiq_local_dev_password_change_me}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - incidentiq_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - incidentiq_net
+
+  # Optional non-authoritative cache/rate-limit store (start via `--profile cache` or `make up-redis`).
+  redis:
+    image: ${REDIS_IMAGE:-redis:7.4-alpine}
+    profiles: ["cache"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - incidentiq_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - incidentiq_net
+
+volumes:
+  incidentiq_postgres_data:
+    name: incidentiq_postgres_data
+  incidentiq_redis_data:
+    name: incidentiq_redis_data
+
+networks:
+  incidentiq_net:
+    name: incidentiq_net
+    driver: bridge

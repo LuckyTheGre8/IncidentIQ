@@ -2,7 +2,7 @@
 
 **IncidentIQ** is an open-source incident management and observability investigation platform for software services. It ingests alerts from Prometheus/Alertmanager, groups related signals into incidents, correlates telemetry across metrics, logs, traces, and deployments, and provides an advisory, evidence-linked AI investigation workflow.
 
-> **Project status:** Early foundation (CP-01). Core services, local Docker Compose orchestration, and application code are being built incrementally according to [AGENTS.md](AGENTS.md).
+> **Project status:** Foundation & local dev infrastructure (`CP-01` complete; `CP-02` local environment configured). Core application services are being built incrementally according to [AGENTS.md](AGENTS.md).
 
 ---
 
@@ -37,15 +37,21 @@ Directories are added incrementally as each component is implemented:
 
 ```text
 incidentiq/
+├── .editorconfig       # Cross-editor formatting defaults
+├── .env.example        # Local-only environment template (never commit .env)
+├── .github/            # Code ownership, PR templates, and CI workflows
+├── .gitignore          # Secret, cache, and build artifact exclusions
 ├── AGENTS.md           # Authoritative engineering specification and 120-commit roadmap
 ├── CHANGELOG.md        # Release and milestone history
 ├── CODE_OF_CONDUCT.md  # Community standards
 ├── CONTRIBUTING.md     # Contribution workflow, conventions, and quality gates
 ├── LICENSE             # MIT License
+├── Makefile            # Cross-platform task targets (`make help`)
 ├── README.md           # Project overview and quick-start intent
 ├── SECURITY.md         # Vulnerability reporting and security boundaries
-├── docs/               # Architecture, ADRs, API, security, operations, and user guides
-└── .github/            # Code ownership, PR templates, and CI workflows
+├── docker-compose.yml  # Local PostgreSQL and optional Redis services
+├── docs/               # Architecture, ADRs, operations, and guides
+└── scripts/            # Windows PowerShell dev runner and repo hygiene checks
 ```
 
 Planned top-level modules (added in upcoming checkpoints): `backend/` (Go), `ai-engine/` (Python/FastAPI), `frontend/` (React/TypeScript), `demo/` (instrumented services & Failure Simulation Lab), `observability/` (OTel, Prometheus, Alertmanager, Loki, Tempo, Grafana), and `deploy/` (Docker & Kubernetes).
@@ -54,17 +60,18 @@ Planned top-level modules (added in upcoming checkpoints): `backend/` (Go), `ai-
 
 ## Quick-Start Intent
 
-IncidentIQ is designed so a developer can clone the repository and run the full local stack with Docker Compose:
+IncidentIQ uses Docker Compose for local development. Local PostgreSQL (required) and optional Redis (`cache` profile) are available now; application services are added in subsequent checkpoints:
 
-1. Copy `.env.example` to `.env` and configure local development variables *(added in CP-02)*.
-2. Start PostgreSQL, observability backends, demo services, Go control plane, Python AI service, and React UI via `docker compose up` / `make` targets *(added incrementally in CP-02 through CP-19)*.
-3. Trigger a deterministic failure scenario in the isolated demo environment and inspect the resulting incident, correlated evidence, and AI investigation.
+1. Create `.env` from `.env.example`: `make env` (or `.\scripts\dev.ps1 env` on Windows PowerShell).
+2. Start local PostgreSQL: `make up` (or `.\scripts\dev.ps1 up`; use `up-redis` to also start optional Redis).
+3. See [docs/operations/local-development.md](docs/operations/local-development.md) for prerequisites, task reference, destructive reset warnings, and troubleshooting.
 
 ---
 
 ## Documentation & Governance
 
 - [Master Engineering Specification](AGENTS.md)
+- [Local Development Setup & Troubleshooting](docs/operations/local-development.md)
 - [v1 Scope, Users, and Non-Goals](docs/architecture/v1-scope-and-requirements.md)
 - [System Architecture & Diagrams](docs/architecture/system-architecture.md)
 - [Architecture Decision Records (ADRs)](docs/adr/README.md)

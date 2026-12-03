@@ -1,0 +1,62 @@
+.DEFAULT_GOAL := help
+
+COMPOSE := docker compose
+
+.PHONY: help env check-env compose-config up up-redis down ps logs psql redis-cli reset verify-hygiene
+
+help: ## Show available IncidentIQ development tasks
+	@echo "IncidentIQ development tasks:"
+	@echo ""
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@echo ""
+	@echo "Windows PowerShell alternative: ./scripts/dev.ps1 help"
+
+env: ## Create .env from .env.example if .env does not exist
+	@if [ -f .env ]; then \
+		echo ".env already exists; leaving unchanged."; \
+	else \
+		cp .env.example .env && echo "Created .env from .env.example"; \
+	fi
+
+check-env: ## Verify local prerequisites and .env hygiene
+	@command -v docker >/dev/null 2>&1 || { echo "ERROR: docker is not installed or not on PATH"; exit 1; }
+	@$(COMPOSE) version >/dev/null 2>&1 || { echo "ERROR: docker compose plugin is not available"; exit 1; }
+	@test -f .env.example || { echo "ERROR: .env.example is missing"; exit 1; }
+	@echo "Prerequisites look good (docker and docker compose found)."
+
+compose-config: check-env ## Validate docker-compose.yml configuration
+	@$(COMPOSE) --profile cache config -q
+	@echo "docker-compose.yml is valid."
+
+up: check-env env ## Start core local infrastructure (PostgreSQL)
+	@$(COMPOSE) up -d --wait
+
+up-redis: check-env env ## Start local infrastructure with optional Redis profile
+	@$(COMPOSE) --profile cache up -d --wait
+
+down: check-env ## Stop local services while preserving persistent volumes
+	@$(COMPOSE) --profile cache down
+
+ps: check-env ## Show status of local Compose services
+	@$(COMPOSE) --profile cache ps
+
+logs: check-env ## Tail logs from local Compose services
+	@$(COMPOSE) --profile cache logs -f --tail=100
+
+psql: check-env ## Open psql shell in the local PostgreSQL container
+	@$(COMPOSE) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
+
+redis-cli: check-env ## Open redis-cli shell in the local Redis container
+	@$(COMPOSE) --profile cache exec redis redis-cli
+
+reset: check-env ## DESTRUCTIVE: stop services and delete local database/cache volumes (requires CONFIRM_RESET=yes)
+	@if [ "$(CONFIRM_RESET)" != "yes" ]; then \
+		echo "REFUSING RESET: This permanently deletes local PostgreSQL and Redis volumes."; \
+		echo "Re-run with: make reset CONFIRM_RESET=yes"; \
+		exit 1; \
+	fi
+	@$(COMPOSE) --profile cache down -v --remove-orphans
+	@echo "Local containers and persistent volumes removed."
+
+verify-hygiene: ## Run repository hygiene and markdown link checks
+	@python3 scripts/verify_hygiene.py
