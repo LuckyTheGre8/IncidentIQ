@@ -3,24 +3,29 @@ package main
 import (
 	"log"
 	"net/http"
-	"time"
 
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/httpserver"
 )
 
 func main() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("invalid configuration: %v", err)
+	}
+
 	router := httpserver.NewRouter(httpserver.RouterOptions{})
 
 	srv := &http.Server{
-		Addr:              "127.0.0.1:8080",
+		Addr:              cfg.Addr(),
 		Handler:           router,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
 	}
 
-	log.Printf("incidentiq-api listening on %s", srv.Addr)
+	log.Printf("incidentiq-api listening on %s (env=%s)", srv.Addr, cfg.Env)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("server failed: %v", err)
 	}
