@@ -21,9 +21,30 @@ services:
     networks:
       - incidentiq_net
 
+  # Optional non-authoritative cache/rate-limit store (start via `--profile cache` or `make up-redis`).
+  redis:
+    image: ${REDIS_IMAGE:-redis:7.4-alpine}
+    profiles: ["cache"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - incidentiq_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - incidentiq_net
+
 volumes:
   incidentiq_postgres_data:
     name: incidentiq_postgres_data
+  incidentiq_redis_data:
+    name: incidentiq_redis_data
 
 networks:
   incidentiq_net:
