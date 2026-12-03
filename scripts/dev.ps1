@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene')]
+    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-build')]
     [string]$Task = 'help',
 
     [switch]$ConfirmReset
@@ -41,6 +41,10 @@ try {
             Write-Output "  redis-cli       Open redis-cli shell in the local Redis container"
             Write-Output "  reset           DESTRUCTIVE: delete local containers and volumes (-ConfirmReset)"
             Write-Output "  verify-hygiene  Run repository hygiene and markdown link checks"
+            Write-Output "  backend-fmt     Format Go backend source files with gofmt"
+            Write-Output "  backend-vet     Run go vet across the Go backend"
+            Write-Output "  backend-test    Run Go backend unit tests"
+            Write-Output "  backend-build   Build Go backend API binary into bin/"
         }
         'env' {
             if (Test-Path '.env') {
@@ -110,6 +114,35 @@ try {
             $pythonCmd = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
             & $pythonCmd scripts/verify_hygiene.py
             if ($LASTEXITCODE -ne 0) { throw 'Hygiene verification failed.' }
+        }
+        'backend-fmt' {
+            Push-Location 'backend'
+            try {
+                & gofmt -w .
+                if ($LASTEXITCODE -ne 0) { throw 'gofmt failed.' }
+            } finally { Pop-Location }
+        }
+        'backend-vet' {
+            Push-Location 'backend'
+            try {
+                & go vet ./...
+                if ($LASTEXITCODE -ne 0) { throw 'go vet failed.' }
+            } finally { Pop-Location }
+        }
+        'backend-test' {
+            Push-Location 'backend'
+            try {
+                & go test -v ./...
+                if ($LASTEXITCODE -ne 0) { throw 'go test failed.' }
+            } finally { Pop-Location }
+        }
+        'backend-build' {
+            New-Item -ItemType Directory -Force -Path 'bin' | Out-Null
+            Push-Location 'backend'
+            try {
+                & go build -o '..\bin\incidentiq-api.exe' ./cmd/api
+                if ($LASTEXITCODE -ne 0) { throw 'go build failed.' }
+            } finally { Pop-Location }
         }
     }
 } finally {

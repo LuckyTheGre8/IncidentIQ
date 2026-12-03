@@ -21,8 +21,8 @@ type Server struct {
 	logger          *slog.Logger
 	shutdownTimeout time.Duration
 
-	mu       sync.RWMutex
-	boundAdd string
+	mu        sync.RWMutex
+	boundAddr string
 }
 
 // NewServer builds a configured HTTP Server using validated timeouts from cfg.
@@ -46,36 +46,40 @@ func NewServer(cfg config.Config, handler http.Handler, healthReg *health.Regist
 	}
 }
 
-// Addr returns the bound listener address once Run has started listening.
+// Addr returns the bound listener address once Run or ServeListener has started.
 func (s *Server) Addr() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.boundAdd != "" {
-		return s.boundAdd
+	if s.boundAddr != "" {
+		return s.boundAddr
 	}
 	return s.httpServer.Addr
 }
 
-// Run starts listening on the configured address and blocks until ctx is canceled
-// or the server exits. If readyCh is non-nil, the bound address is sent to it once listening.
+// Run binds the configured address and delegates to ServeListener.
 func (s *Server) Run(ctx context.Context, readyCh chan<- string) error {
 	ln, err := net.Listen("tcp", s.httpServer.Addr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", s.httpServer.Addr, err)
 	}
+	return s.ServeListener(ctx, ln, readyCh)
+}
 
+// ServeListener serves HTTP traffic on ln until ctx is canceled, then drains in-flight requests cleanly.
+func (s *Server) ServeListener(ctx context.Context, ln net.Listener, readyCh chan<- string) error {
 	s.mu.Lock()
-	s.boundAdd = ln.Addr().String()
+	s.boundAddr = ln.Addr().String()
+	addr := s.boundAddr
 	s.mu.Unlock()
 
 	if readyCh != nil {
 		select {
-		case readyCh <- s.boundAdd:
+		case readyCh <- addr:
 		default:
 		}
 	}
 
-	s.logger.Info("http server listening", slog.String("addr", s.boundAdd))
+	s.logger.Info("http server listening", slog.String("addr", addr))
 
 	serveErrCh := make(chan error, 1)
 	go func() {
