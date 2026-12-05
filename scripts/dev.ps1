@@ -63,6 +63,12 @@ try {
                 Copy-Item '.env.example' '.env'
                 Write-Output 'Created .env from .env.example'
             }
+            New-Item -ItemType Directory -Force -Path 'observability/alertmanager/secrets' | Out-Null
+            $tokenPath = 'observability/alertmanager/secrets/webhook-token'
+            if (-not (Test-Path $tokenPath)) {
+                Copy-Item 'observability/alertmanager/webhook-token.example' $tokenPath
+                Write-Output "Created $tokenPath from webhook-token.example"
+            }
         }
         'check-env' {
             if (-not (Test-Path '.env.example')) {

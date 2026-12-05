@@ -11,11 +11,15 @@ help: ## Show available IncidentIQ development tasks
 	@echo ""
 	@echo "Windows PowerShell alternative: ./scripts/dev.ps1 help"
 
-env: ## Create .env from .env.example if .env does not exist
+env: ## Create .env and local Alertmanager webhook token from examples if missing
 	@if [ -f .env ]; then \
 		echo ".env already exists; leaving unchanged."; \
 	else \
 		cp .env.example .env && echo "Created .env from .env.example"; \
+	fi
+	@mkdir -p observability/alertmanager/secrets
+	@if [ ! -f observability/alertmanager/secrets/webhook-token ]; then \
+		cp observability/alertmanager/webhook-token.example observability/alertmanager/secrets/webhook-token && echo "Created observability/alertmanager/secrets/webhook-token"; \
 	fi
 
 check-env: ## Verify local prerequisites and .env hygiene

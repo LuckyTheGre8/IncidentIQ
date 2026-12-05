@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+observability/alertmanager/secrets/
 
 # OS & editor files
 .DS_Store

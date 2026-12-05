@@ -99,6 +99,7 @@ services:
       - "--storage.path=/alertmanager"
     volumes:
       - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./observability/alertmanager/secrets:/etc/alertmanager/secrets:ro
       - incidentiq_alertmanager_data:/alertmanager
     ports:
       - "127.0.0.1:9093:9093"

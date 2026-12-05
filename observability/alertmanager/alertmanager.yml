@@ -29,3 +29,7 @@ receivers:
       - url: http://host.docker.internal:8080/api/v1/webhooks/alertmanager
         send_resolved: true
         max_alerts: 100
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/secrets/webhook-token
