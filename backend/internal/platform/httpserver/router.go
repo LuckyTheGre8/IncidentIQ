@@ -7,8 +7,9 @@ import (
 
 // RouterOptions configures the versioned HTTP API router.
 type RouterOptions struct {
-	HealthHandler http.HandlerFunc
-	ReadyHandler  http.HandlerFunc
+	HealthHandler  http.HandlerFunc
+	ReadyHandler   http.HandlerFunc
+	RegisterRoutes func(mux *http.ServeMux)
 }
 
 // NewRouter constructs the IncidentIQ HTTP router with /api/v1 route prefixing
@@ -28,6 +29,10 @@ func NewRouter(opts RouterOptions) http.Handler {
 
 	mux.HandleFunc("GET /api/v1/health", healthHandler)
 	mux.HandleFunc("GET /api/v1/ready", readyHandler)
+
+	if opts.RegisterRoutes != nil {
+		opts.RegisterRoutes(mux)
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h, pattern := mux.Handler(r)

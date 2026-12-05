@@ -7,11 +7,14 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/app"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/auth"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/health"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/httpserver"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/logging"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -30,8 +33,9 @@ func main() {
 
 	healthRegistry := health.NewRegistry(logger)
 
+	var pool *pgxpool.Pool
 	if cfg.DatabaseURL != "" {
-		pool, err := database.OpenPool(ctx, cfg.DatabaseURL.Value(), database.DefaultPoolOptions())
+		pool, err = database.OpenPool(ctx, cfg.DatabaseURL.Value(), database.DefaultPoolOptions())
 		if err != nil {
 			logger.Error("failed to initialize postgresql pool", slog.String("error", err.Error()))
 			os.Exit(1)
@@ -40,19 +44,19 @@ func main() {
 		healthRegistry.Register("postgres", database.HealthCheck(pool))
 	}
 
-	router := httpserver.NewRouter(httpserver.RouterOptions{
-		HealthHandler: healthRegistry.LivenessHandler(),
-		ReadyHandler:  healthRegistry.ReadinessHandler(),
-	})
+	authn, err := auth.NewAuthenticatorFromConfig(ctx, cfg, nil)
+	if err != nil {
+		logger.Error("failed to initialize authenticator", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
 
-	handler := httpserver.Chain(
-		router,
-		httpserver.RequestID,
-		httpserver.SecurityHeaders,
-		httpserver.Recover(logger),
-		httpserver.AccessLog(logger),
-		httpserver.MaxBodyBytes(cfg.MaxBodyBytes),
-	)
+	handler := app.NewHandler(app.Dependencies{
+		Config:        cfg,
+		Logger:        logger,
+		Health:        healthRegistry,
+		Pool:          pool,
+		Authenticator: authn,
+	})
 
 	srv := httpserver.NewServer(cfg, handler, healthRegistry, logger)
 
