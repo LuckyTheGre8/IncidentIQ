@@ -58,6 +58,7 @@ type Config struct {
 	APIHost             string
 	APIPort             int
 	LocalDevAuthEnabled bool
+	LocalDevAuthSecret  Secret
 	OIDCIssuerURL       string
 	OIDCAudience        string
 	WebhookSharedSecret Secret
@@ -83,6 +84,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		LogLevel:            strings.ToLower(defaultString(getenv("LOG_LEVEL"), "info")),
 		APIHost:             defaultString(getenv("API_HOST"), "127.0.0.1"),
 		APIPort:             8080,
+		LocalDevAuthSecret:  Secret(strings.TrimSpace(getenv("LOCAL_DEV_AUTH_SECRET"))),
 		OIDCIssuerURL:       strings.TrimSpace(getenv("OIDC_ISSUER_URL")),
 		OIDCAudience:        strings.TrimSpace(getenv("OIDC_AUDIENCE")),
 		WebhookSharedSecret: Secret(strings.TrimSpace(getenv("WEBHOOK_SHARED_SECRET"))),
@@ -223,6 +225,12 @@ func (c Config) Validate() error {
 		}
 	}
 
+	if c.LocalDevAuthEnabled && c.Env != EnvProduction {
+		if len(c.LocalDevAuthSecret.Value()) < minSecretLen {
+			errs = append(errs, fmt.Errorf("LOCAL_DEV_AUTH_SECRET must be at least %d characters when LOCAL_DEV_AUTH_ENABLED=true", minSecretLen))
+		}
+	}
+
 	if c.Env == EnvProduction {
 		if c.LocalDevAuthEnabled {
 			errs = append(errs, errors.New("LOCAL_DEV_AUTH_ENABLED must be false in production"))
@@ -261,6 +269,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("log_level", c.LogLevel),
 		slog.String("addr", c.Addr()),
 		slog.Bool("local_dev_auth_enabled", c.LocalDevAuthEnabled),
+		slog.Any("local_dev_auth_secret", c.LocalDevAuthSecret),
 		slog.String("oidc_issuer_url", c.OIDCIssuerURL),
 		slog.String("oidc_audience", c.OIDCAudience),
 		slog.Any("webhook_shared_secret", c.WebhookSharedSecret),
