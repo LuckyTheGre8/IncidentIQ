@@ -105,7 +105,9 @@ func (s *Server) ServeListener(ctx context.Context, ln net.Listener, readyCh cha
 		shutdownErr := s.httpServer.Shutdown(shutdownCtx)
 		if shutdownErr != nil {
 			_ = s.httpServer.Close()
-			<-serveErrCh
+			if serveErr := <-serveErrCh; serveErr != nil {
+				return fmt.Errorf("graceful shutdown: %w", errors.Join(shutdownErr, serveErr))
+			}
 			return fmt.Errorf("graceful shutdown: %w", shutdownErr)
 		}
 
