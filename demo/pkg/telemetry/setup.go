@@ -132,12 +132,13 @@ func Setup(ctx context.Context, cfg Config) (*Runtime, error) {
 	}
 	mp := sdkmetric.NewMeterProvider(mpOpts...)
 	meter := mp.Meter(cfg.ServiceName)
-	instruments, err := newInstruments(meter)
+	instruments, err := newInstruments(meter, cfg.ServiceName, cfg.Environment)
 	if err != nil {
 		_ = mp.Shutdown(ctx)
 		_ = tp.Shutdown(ctx)
 		return nil, err
 	}
+	instruments.SetAvailable(ctx, cfg.ServiceName, cfg.Environment, true)
 
 	// 3. Correlated Logs
 	lpOpts := []sdklog.LoggerProviderOption{sdklog.WithResource(res)}
@@ -210,6 +211,9 @@ func newLogExporter(ctx context.Context, endpoint string) (sdklog.Exporter, erro
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r == nil {
 		return nil
+	}
+	if r.Metrics != nil {
+		r.Metrics.SetAvailable(ctx, r.serviceName, r.environment, false)
 	}
 	var errs []error
 	if r.LoggerProvider != nil {

@@ -1,0 +1,46 @@
+{
+  "receiver": "incidentiq-webhook",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "DemoHighHTTPErrorRate",
+        "category": "error_rate",
+        "deployment_environment_name": "demo",
+        "rule_version": "v1",
+        "service_name": "checkout-api",
+        "severity": "critical"
+      },
+      "annotations": {
+        "description": "5xx error ratio exceeded 5% over 2m for checkout-api (12.50%).",
+        "summary": "High 5xx error rate on checkout-api"
+      },
+      "startsAt": "2026-12-05T17:00:00Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://prometheus:9090/graph?g0.expr=DemoHighHTTPErrorRate",
+      "fingerprint": "a3f1c8d9e2047b11"
+    }
+  ],
+  "groupLabels": {
+    "alertname": "DemoHighHTTPErrorRate",
+    "deployment_environment_name": "demo",
+    "service_name": "checkout-api"
+  },
+  "commonLabels": {
+    "alertname": "DemoHighHTTPErrorRate",
+    "category": "error_rate",
+    "deployment_environment_name": "demo",
+    "rule_version": "v1",
+    "service_name": "checkout-api",
+    "severity": "critical"
+  },
+  "commonAnnotations": {
+    "description": "5xx error ratio exceeded 5% over 2m for checkout-api (12.50%).",
+    "summary": "High 5xx error rate on checkout-api"
+  },
+  "externalURL": "http://alertmanager:9093",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"DemoHighHTTPErrorRate\", deployment_environment_name=\"demo\", service_name=\"checkout-api\"}",
+  "truncatedAlerts": 0
+}

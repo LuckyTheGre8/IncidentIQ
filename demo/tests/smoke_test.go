@@ -219,9 +219,18 @@ func TestHealthyTrafficAndCorrelatedTelemetryContract(t *testing.T) {
 	assertCorrelatedLogs(t, "checkout-api", checkoutLogs.Lines(), checkoutTraceIDs)
 	assertCorrelatedLogs(t, "orders-service", ordersLogs.Lines(), checkoutTraceIDs)
 
-	// 6. Assert low-cardinality metrics & exact processed order counts.
+	// 6. Assert low-cardinality RED + saturation metrics & exact processed order counts.
 	assertOrdersMetricCount(t, "checkout-api", checkoutRM, totalOrders)
 	assertOrdersMetricCount(t, "orders-service", ordersRM, totalOrders)
+	assertMetricFamilyPresent(t, "checkout-api", checkoutRM, []string{
+		"demo.http.requests_total",
+		"demo.http.request_duration_ms",
+		"demo.http.in_flight_requests",
+		"demo.service.up",
+		"demo.service.available",
+		"demo.runtime.goroutines",
+		"demo.runtime.heap_alloc_bytes",
+	})
 
 	// 7. Assert OTLP/HTTP endpoints received traces, metrics, and logs.
 	otlpMu.Lock()
@@ -303,5 +312,20 @@ func assertOrdersMetricCount(t *testing.T, svcName string, rm metricdata.Resourc
 	}
 	if !found || got != want {
 		t.Fatalf("%s demo.orders.processed_total got=%d (found=%v), want=%d", svcName, got, found, want)
+	}
+}
+
+func assertMetricFamilyPresent(t *testing.T, svcName string, rm metricdata.ResourceMetrics, required []string) {
+	t.Helper()
+	seen := make(map[string]bool)
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			seen[m.Name] = true
+		}
+	}
+	for _, name := range required {
+		if !seen[name] {
+			t.Fatalf("%s missing expected RED/saturation metric %q", svcName, name)
+		}
 	}
 }
