@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/LuckyTheGre8/IncidentIQ/demo/internal/ordersvc"
 	"github.com/LuckyTheGre8/IncidentIQ/demo/pkg/telemetry"
 )
 
@@ -28,22 +29,22 @@ func main() {
 	}()
 	rt.EmitDeploymentMarker(ctx)
 
-	var store Store
+	var store ordersvc.Store
 	if dbURL := os.Getenv("ORDERS_DATABASE_URL"); dbURL != "" {
-		pgStore, err := NewPostgresStore(ctx, dbURL, rt.Tracer)
+		pgStore, err := ordersvc.NewPostgresStore(ctx, dbURL, rt.Tracer)
 		if err != nil {
 			log.Fatalf("orders-service postgres init failed: %v", err)
 		}
 		store = pgStore
 	} else {
-		store = NewMemoryStore(rt.Tracer)
+		store = ordersvc.NewMemoryStore(rt.Tracer)
 	}
 	defer store.Close()
 
 	addr := envOrDefault("ORDERS_SERVICE_ADDR", "127.0.0.1:8091")
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           NewServer(store, rt),
+		Handler:           ordersvc.NewServer(store, rt),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

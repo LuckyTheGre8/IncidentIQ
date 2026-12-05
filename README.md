@@ -2,7 +2,7 @@
 
 **IncidentIQ** is an open-source incident management and observability investigation platform for software services. It ingests alerts from Prometheus/Alertmanager, groups related signals into incidents, correlates telemetry across metrics, logs, traces, and deployments, and provides an advisory, evidence-linked AI investigation workflow.
 
-> **Project status:** Go control-plane, PostgreSQL persistence, and security baseline implemented (`CP-01`, `CP-03`, `CP-04`, and `CP-05` complete; `CP-02` local Compose configured). Demo telemetry services and observability stack are next per [AGENTS.md](AGENTS.md).
+> **Project status:** Control plane, PostgreSQL persistence, security baseline, and instrumented demo services implemented (`CP-01`, `CP-03`, `CP-04`, `CP-05`, and `CP-06` complete; `CP-02` local Compose configured). Observability backends (OTel Collector, Prometheus, Alertmanager, Loki, Tempo) are next per [AGENTS.md](AGENTS.md).
 
 ---
 
@@ -50,6 +50,7 @@ incidentiq/
 ├── README.md           # Project overview and quick-start intent
 ├── SECURITY.md         # Vulnerability reporting and security boundaries
 ├── backend/            # Go control-plane API (`cmd/api`, `internal/platform/`)
+├── demo/               # OpenTelemetry-instrumented demo services (`checkout-api`, `orders-service`)
 ├── docker-compose.yml  # Local PostgreSQL and optional Redis services
 ├── docs/               # Architecture, ADRs, operations, and guides
 └── scripts/            # Windows PowerShell dev runner and repo hygiene checks
@@ -77,6 +78,7 @@ IncidentIQ uses Docker Compose for local development. Local PostgreSQL (required
 - [Authentication, RBAC & Security Baseline](docs/security/authentication.md)
 - [v1 Scope, Users, and Non-Goals](docs/architecture/v1-scope-and-requirements.md)
 - [System Architecture & Diagrams](docs/architecture/system-architecture.md)
+- [Demo Telemetry Contract](docs/architecture/telemetry-contract.md)
 - [Architecture Decision Records (ADRs)](docs/adr/README.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)

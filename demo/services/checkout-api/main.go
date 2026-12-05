@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/LuckyTheGre8/IncidentIQ/demo/internal/checkoutapi"
 	"github.com/LuckyTheGre8/IncidentIQ/demo/pkg/telemetry"
 )
 
@@ -31,7 +32,7 @@ func main() {
 	ordersURL := envOrDefault("ORDERS_SERVICE_URL", "http://127.0.0.1:8091")
 	addr := envOrDefault("CHECKOUT_API_ADDR", "127.0.0.1:8090")
 
-	handler := NewServer(ordersURL, rt.NewHTTPClient(5*time.Second), rt)
+	handler := checkoutapi.NewServer(ordersURL, rt.NewHTTPClient(5*time.Second), rt)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,

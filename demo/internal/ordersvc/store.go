@@ -1,4 +1,4 @@
-package main
+package ordersvc
 
 import (
 	"context"

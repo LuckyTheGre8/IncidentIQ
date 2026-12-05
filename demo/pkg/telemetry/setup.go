@@ -178,30 +178,30 @@ func Setup(ctx context.Context, cfg Config) (*Runtime, error) {
 
 func newTraceExporter(ctx context.Context, endpoint string) (sdktrace.SpanExporter, error) {
 	if strings.HasPrefix(endpoint, "http://") {
-		return otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint), otlptracehttp.WithInsecure())
+		return otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(strings.TrimRight(endpoint, "/")+"/v1/traces"), otlptracehttp.WithInsecure())
 	}
 	if strings.HasPrefix(endpoint, "https://") {
-		return otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint))
+		return otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(strings.TrimRight(endpoint, "/")+"/v1/traces"))
 	}
 	return otlptracehttp.New(ctx, otlptracehttp.WithEndpoint(endpoint), otlptracehttp.WithInsecure())
 }
 
 func newMetricExporter(ctx context.Context, endpoint string) (sdkmetric.Exporter, error) {
 	if strings.HasPrefix(endpoint, "http://") {
-		return otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint), otlpmetrichttp.WithInsecure())
+		return otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(strings.TrimRight(endpoint, "/")+"/v1/metrics"), otlpmetrichttp.WithInsecure())
 	}
 	if strings.HasPrefix(endpoint, "https://") {
-		return otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint))
+		return otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(strings.TrimRight(endpoint, "/")+"/v1/metrics"))
 	}
 	return otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpoint(endpoint), otlpmetrichttp.WithInsecure())
 }
 
 func newLogExporter(ctx context.Context, endpoint string) (sdklog.Exporter, error) {
 	if strings.HasPrefix(endpoint, "http://") {
-		return otlploghttp.New(ctx, otlploghttp.WithEndpointURL(endpoint), otlploghttp.WithInsecure())
+		return otlploghttp.New(ctx, otlploghttp.WithEndpointURL(strings.TrimRight(endpoint, "/")+"/v1/logs"), otlploghttp.WithInsecure())
 	}
 	if strings.HasPrefix(endpoint, "https://") {
-		return otlploghttp.New(ctx, otlploghttp.WithEndpointURL(endpoint))
+		return otlploghttp.New(ctx, otlploghttp.WithEndpointURL(strings.TrimRight(endpoint, "/")+"/v1/logs"))
 	}
 	return otlploghttp.New(ctx, otlploghttp.WithEndpoint(endpoint), otlploghttp.WithInsecure())
 }
