@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-test-integration', 'backend-build', 'backend-migrate-up', 'backend-migrate-down', 'backend-migrate-status')]
+    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-test-integration', 'backend-build', 'backend-migrate-up', 'backend-migrate-down', 'backend-migrate-status', 'demo-fmt', 'demo-vet', 'demo-test', 'demo-build')]
     [string]$Task = 'help',
 
     [switch]$ConfirmReset
@@ -49,6 +49,10 @@ try {
             Write-Output "  backend-migrate-up       Apply pending PostgreSQL migrations"
             Write-Output "  backend-migrate-down     Roll back latest PostgreSQL migration"
             Write-Output "  backend-migrate-status   Print PostgreSQL migration status"
+            Write-Output "  demo-fmt                 Format demo service Go source files with gofmt"
+            Write-Output "  demo-vet                 Run go vet across demo services"
+            Write-Output "  demo-test                Run deterministic demo telemetry smoke tests"
+            Write-Output "  demo-build               Build demo service binaries into bin/"
         }
         'env' {
             if (Test-Path '.env') {
@@ -176,6 +180,37 @@ try {
             try {
                 & go run ./cmd/migrate status
                 if ($LASTEXITCODE -ne 0) { throw 'migrate status failed.' }
+            } finally { Pop-Location }
+        }
+        'demo-fmt' {
+            Push-Location 'demo'
+            try {
+                & gofmt -w .
+                if ($LASTEXITCODE -ne 0) { throw 'demo gofmt failed.' }
+            } finally { Pop-Location }
+        }
+        'demo-vet' {
+            Push-Location 'demo'
+            try {
+                & go vet ./...
+                if ($LASTEXITCODE -ne 0) { throw 'demo go vet failed.' }
+            } finally { Pop-Location }
+        }
+        'demo-test' {
+            Push-Location 'demo'
+            try {
+                & go test -count=1 -v ./...
+                if ($LASTEXITCODE -ne 0) { throw 'demo test failed.' }
+            } finally { Pop-Location }
+        }
+        'demo-build' {
+            New-Item -ItemType Directory -Force -Path 'bin' | Out-Null
+            Push-Location 'demo'
+            try {
+                & go build -o '..\bin\demo-checkout-api.exe' ./services/checkout-api
+                if ($LASTEXITCODE -ne 0) { throw 'build checkout-api failed.' }
+                & go build -o '..\bin\demo-orders-service.exe' ./services/orders-service
+                if ($LASTEXITCODE -ne 0) { throw 'build orders-service failed.' }
             } finally { Pop-Location }
         }
     }

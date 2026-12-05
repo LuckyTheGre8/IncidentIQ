@@ -1,0 +1,52 @@
+name: Demo Services CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'demo/**'
+      - '.github/workflows/demo-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'demo/**'
+      - '.github/workflows/demo-ci.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  demo-test:
+    name: Go vet, telemetry smoke test, and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demo
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: demo/go.mod
+
+      - name: Verify formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Files not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run telemetry smoke tests with race detector
+        run: go test -race -count=1 -v ./...
+
+      - name: Build demo service binaries
+        run: |
+          go build -o /tmp/demo-checkout-api ./services/checkout-api
+          go build -o /tmp/demo-orders-service ./services/orders-service

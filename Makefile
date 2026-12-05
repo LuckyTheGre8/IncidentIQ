@@ -2,7 +2,7 @@
 
 COMPOSE := docker compose
 
-.PHONY: help env check-env compose-config up up-redis down ps logs psql redis-cli reset verify-hygiene backend-fmt backend-vet backend-test backend-test-integration backend-build backend-migrate-up backend-migrate-down backend-migrate-status
+.PHONY: help env check-env compose-config up up-redis down ps logs psql redis-cli reset verify-hygiene backend-fmt backend-vet backend-test backend-test-integration backend-build backend-migrate-up backend-migrate-down backend-migrate-status demo-fmt demo-vet demo-test demo-build
 
 help: ## Show available IncidentIQ development tasks
 	@echo "IncidentIQ development tasks:"
@@ -86,3 +86,17 @@ backend-migrate-down: ## Roll back the latest PostgreSQL migration (requires DAT
 
 backend-migrate-status: ## Print PostgreSQL migration status (requires DATABASE_URL)
 	@cd backend && go run ./cmd/migrate status
+
+demo-fmt: ## Format demo service Go source files with gofmt
+	@cd demo && gofmt -w .
+
+demo-vet: ## Run go vet across the demo services module
+	@cd demo && go vet ./...
+
+demo-test: ## Run deterministic demo traffic and telemetry smoke tests
+	@cd demo && go test -count=1 -v ./...
+
+demo-build: ## Build demo service binaries into bin/
+	@mkdir -p bin
+	@cd demo && go build -o ../bin/demo-checkout-api ./services/checkout-api
+	@cd demo && go build -o ../bin/demo-orders-service ./services/orders-service
