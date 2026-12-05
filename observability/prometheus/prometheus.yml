@@ -2,6 +2,14 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 # Promote only low-cardinality OTLP resource attributes to Prometheus labels.
 # High-cardinality fields (e.g., deployment.id, trace_id) are intentionally excluded.
 otlp:

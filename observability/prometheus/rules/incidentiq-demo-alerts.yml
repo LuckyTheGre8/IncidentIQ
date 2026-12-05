@@ -1,0 +1,80 @@
+groups:
+  - name: incidentiq.demo.v1
+    interval: 15s
+    rules:
+      - alert: DemoServiceDown
+        expr: min_over_time(demo_service_available{deployment_environment_name="demo"}[2m]) == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: availability
+          rule_version: v1
+        annotations:
+          summary: "Demo service {{ $labels.service_name }} is unavailable"
+          description: "demo_service_available dropped to 0 for {{ $labels.service_name }} in {{ $labels.deployment_environment_name }}."
+
+      - alert: DemoHighHTTPErrorRate
+        expr: |
+          (
+            sum by (service_name, deployment_environment_name) (rate(demo_http_requests_total{deployment_environment_name="demo",status_class="5xx"}[2m]))
+            /
+            clamp_min(sum by (service_name, deployment_environment_name) (rate(demo_http_requests_total{deployment_environment_name="demo"}[2m])), 0.001)
+          ) > 0.05
+          and
+          sum by (service_name, deployment_environment_name) (rate(demo_http_requests_total{deployment_environment_name="demo"}[2m])) > 0.01
+        for: 2m
+        labels:
+          severity: critical
+          category: error_rate
+          rule_version: v1
+        annotations:
+          summary: "High 5xx error rate on {{ $labels.service_name }}"
+          description: "5xx error ratio exceeded 5% over 2m for {{ $labels.service_name }} ({{ $value | humanizePercentage }})."
+
+      - alert: DemoHighHTTPLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, service_name, deployment_environment_name) (rate(demo_http_request_duration_ms_bucket{deployment_environment_name="demo"}[5m]))
+          ) > 500
+        for: 2m
+        labels:
+          severity: high
+          category: latency
+          rule_version: v1
+        annotations:
+          summary: "Elevated p95 latency on {{ $labels.service_name }}"
+          description: "p95 HTTP latency exceeded 500ms over 5m for {{ $labels.service_name }} (current={{ $value | printf \"%.1f\" }}ms)."
+
+      - alert: DemoHighInFlightSaturation
+        expr: sum by (service_name, deployment_environment_name) (demo_http_in_flight_requests{deployment_environment_name="demo"}) > 50
+        for: 2m
+        labels:
+          severity: high
+          category: saturation
+          rule_version: v1
+        annotations:
+          summary: "In-flight request saturation on {{ $labels.service_name }}"
+          description: "Active in-flight HTTP requests exceeded 50 for {{ $labels.service_name }} (current={{ $value }})."
+
+      - alert: DemoHighHeapMemorySaturation
+        expr: max by (service_name, deployment_environment_name) (demo_runtime_heap_alloc_bytes{deployment_environment_name="demo"}) > 268435456
+        for: 3m
+        labels:
+          severity: medium
+          category: saturation
+          rule_version: v1
+        annotations:
+          summary: "High heap memory allocation on {{ $labels.service_name }}"
+          description: "Go heap allocation exceeded 256 MiB for {{ $labels.service_name }} (current={{ $value | humanize1024 }}B)."
+
+      - alert: DemoHighGoroutineSaturation
+        expr: max by (service_name, deployment_environment_name) (demo_runtime_goroutines{deployment_environment_name="demo"}) > 500
+        for: 3m
+        labels:
+          severity: medium
+          category: saturation
+          rule_version: v1
+        annotations:
+          summary: "Elevated goroutine count on {{ $labels.service_name }}"
+          description: "Active goroutines exceeded 500 for {{ $labels.service_name }} (current={{ $value }})."
