@@ -89,6 +89,30 @@ services:
     networks:
       - incidentiq_net
 
+  # Alertmanager alert routing & grouping (enabled via `--profile observability`).
+  alertmanager:
+    image: ${ALERTMANAGER_IMAGE:-prom/alertmanager:v0.35.1}
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+    volumes:
+      - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - incidentiq_alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:9093/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - incidentiq_net
+
   # Grafana Loki log store with low-cardinality labels & structured metadata (enabled via `--profile observability`).
   loki:
     image: ${LOKI_IMAGE:-grafana/loki:3.7.11}
@@ -136,6 +160,8 @@ volumes:
     name: incidentiq_redis_data
   incidentiq_prometheus_data:
     name: incidentiq_prometheus_data
+  incidentiq_alertmanager_data:
+    name: incidentiq_alertmanager_data
   incidentiq_loki_data:
     name: incidentiq_loki_data
   incidentiq_tempo_data:
