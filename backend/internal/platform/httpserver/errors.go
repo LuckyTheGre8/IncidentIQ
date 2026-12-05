@@ -8,14 +8,16 @@ import (
 
 // Machine-readable error codes for API error envelopes.
 const (
-	CodeBadRequest         = "bad_request"
-	CodeUnauthorized       = "unauthorized"
-	CodeForbidden          = "forbidden"
-	CodeNotFound           = "not_found"
-	CodeMethodNotAllowed   = "method_not_allowed"
-	CodePayloadTooLarge    = "payload_too_large"
-	CodeServiceUnavailable = "service_unavailable"
-	CodeInternalError      = "internal_error"
+	CodeBadRequest           = "bad_request"
+	CodeUnauthorized         = "unauthorized"
+	CodeForbidden            = "forbidden"
+	CodeNotFound             = "not_found"
+	CodeMethodNotAllowed     = "method_not_allowed"
+	CodePayloadTooLarge      = "payload_too_large"
+	CodeUnsupportedMediaType = "unsupported_media_type"
+	CodeRateLimited          = "rate_limited"
+	CodeServiceUnavailable   = "service_unavailable"
+	CodeInternalError        = "internal_error"
 )
 
 // ErrorBody describes an API error with machine-readable code and request ID.

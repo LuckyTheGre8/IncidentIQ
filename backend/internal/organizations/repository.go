@@ -55,6 +55,15 @@ type Membership struct {
 	UpdatedAt      time.Time
 }
 
+// MembershipSummary includes organization metadata alongside a user's membership.
+type MembershipSummary struct {
+	OrganizationID   uuid.UUID `json:"organization_id"`
+	OrganizationSlug string    `json:"organization_slug"`
+	OrganizationName string    `json:"organization_name"`
+	Role             Role      `json:"role"`
+	Status           string    `json:"status"`
+}
+
 // Repository manages organizations, users, and tenant-scoped memberships.
 type Repository struct {
 	pool *pgxpool.Pool
@@ -179,6 +188,62 @@ func (r *Repository) ListMembershipsByOrg(ctx context.Context, orgID uuid.UUID) 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate memberships: %w", err)
+	}
+	return out, nil
+}
+
+// GetActiveUserByOIDCOrEmail resolves an active user by OIDC subject first, then lowercase email.
+func (r *Repository) GetActiveUserByOIDCOrEmail(ctx context.Context, subject, email string) (User, error) {
+	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
+	var u User
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, email, display_name, oidc_subject, status, created_at, updated_at
+		FROM users
+		WHERE status = 'active'
+		  AND (
+		    ($1 <> '' AND oidc_subject = $1)
+		    OR ($2 <> '' AND email = $2)
+		  )
+		ORDER BY CASE WHEN ($1 <> '' AND oidc_subject = $1) THEN 0 ELSE 1 END
+		LIMIT 1
+	`, strings.TrimSpace(subject), normalizedEmail).Scan(
+		&u.ID, &u.Email, &u.DisplayName, &u.OIDCSubject, &u.Status, &u.CreatedAt, &u.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return User{}, database.ErrNotFound
+		}
+		return User{}, fmt.Errorf("resolve active user: %w", err)
+	}
+	return u, nil
+}
+
+// ListActiveMembershipsByUser returns active memberships across active organizations for userID.
+func (r *Repository) ListActiveMembershipsByUser(ctx context.Context, userID uuid.UUID) ([]MembershipSummary, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT o.id, o.slug, o.name, m.role, m.status
+		FROM organization_memberships m
+		JOIN organizations o ON o.id = m.organization_id
+		WHERE m.user_id = $1
+		  AND m.status = 'active'
+		  AND o.status = 'active'
+		ORDER BY o.slug ASC
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user memberships: %w", err)
+	}
+	defer rows.Close()
+
+	var out []MembershipSummary
+	for rows.Next() {
+		var item MembershipSummary
+		if err := rows.Scan(&item.OrganizationID, &item.OrganizationSlug, &item.OrganizationName, &item.Role, &item.Status); err != nil {
+			return nil, fmt.Errorf("scan user membership: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate user memberships: %w", err)
 	}
 	return out, nil
 }

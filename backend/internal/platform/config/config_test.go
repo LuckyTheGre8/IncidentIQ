@@ -44,6 +44,8 @@ func TestProductionValidation(t *testing.T) {
 		"API_HOST":               "0.0.0.0",
 		"API_PORT":               "8443",
 		"LOCAL_DEV_AUTH_ENABLED": "false",
+		"OIDC_ISSUER_URL":        "https://idp.example.com/realms/incidentiq",
+		"OIDC_AUDIENCE":          "incidentiq-api",
 		"WEBHOOK_SHARED_SECRET":  "super-strong-prod-webhook-secret-99",
 		"DATABASE_URL":           "postgres://app:prod-pass@db.internal:5432/incidentiq?sslmode=require",
 		"CORS_ALLOWED_ORIGINS":   "https://incidentiq.example.com",
@@ -64,6 +66,27 @@ func TestProductionValidation(t *testing.T) {
 				m["LOCAL_DEV_AUTH_ENABLED"] = "true"
 			},
 			wantErr: "LOCAL_DEV_AUTH_ENABLED",
+		},
+		{
+			name: "missing oidc issuer in production",
+			mutate: func(m map[string]string) {
+				delete(m, "OIDC_ISSUER_URL")
+			},
+			wantErr: "OIDC_ISSUER_URL is required",
+		},
+		{
+			name: "non-https oidc issuer in production",
+			mutate: func(m map[string]string) {
+				m["OIDC_ISSUER_URL"] = "http://idp.example.com"
+			},
+			wantErr: "must use https in production",
+		},
+		{
+			name: "missing oidc audience in production",
+			mutate: func(m map[string]string) {
+				delete(m, "OIDC_AUDIENCE")
+			},
+			wantErr: "OIDC_AUDIENCE is required",
 		},
 		{
 			name: "missing webhook secret in production",
