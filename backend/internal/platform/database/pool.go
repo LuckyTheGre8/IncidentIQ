@@ -149,6 +149,18 @@ func IsCheckViolation(err error) bool {
 	return isPgCode(err, "23514")
 }
 
+// MapPgError translates PostgreSQL constraint SQLSTATEs into sentinel persistence errors.
+func MapPgError(op string, err error) error {
+	switch {
+	case IsUniqueViolation(err):
+		return fmt.Errorf("%s: %w: %v", op, ErrConflict, err)
+	case IsForeignKeyViolation(err), IsCheckViolation(err):
+		return fmt.Errorf("%s: %w: %v", op, ErrConstraintViolation, err)
+	default:
+		return fmt.Errorf("%s: %w", op, err)
+	}
+}
+
 func isPgCode(err error, code string) bool {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
