@@ -58,6 +58,8 @@ type Config struct {
 	APIHost             string
 	APIPort             int
 	LocalDevAuthEnabled bool
+	OIDCIssuerURL       string
+	OIDCAudience        string
 	WebhookSharedSecret Secret
 	DatabaseURL         Secret
 	ReadHeaderTimeout   time.Duration
@@ -81,6 +83,8 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		LogLevel:            strings.ToLower(defaultString(getenv("LOG_LEVEL"), "info")),
 		APIHost:             defaultString(getenv("API_HOST"), "127.0.0.1"),
 		APIPort:             8080,
+		OIDCIssuerURL:       strings.TrimSpace(getenv("OIDC_ISSUER_URL")),
+		OIDCAudience:        strings.TrimSpace(getenv("OIDC_AUDIENCE")),
 		WebhookSharedSecret: Secret(strings.TrimSpace(getenv("WEBHOOK_SHARED_SECRET"))),
 		DatabaseURL:         Secret(strings.TrimSpace(getenv("DATABASE_URL"))),
 		ReadHeaderTimeout:   5 * time.Second,
@@ -213,9 +217,21 @@ func (c Config) Validate() error {
 		}
 	}
 
+	if c.OIDCIssuerURL != "" {
+		if err := validateOIDCIssuerURL(c.OIDCIssuerURL, c.Env == EnvProduction); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
 	if c.Env == EnvProduction {
 		if c.LocalDevAuthEnabled {
 			errs = append(errs, errors.New("LOCAL_DEV_AUTH_ENABLED must be false in production"))
+		}
+		if c.OIDCIssuerURL == "" {
+			errs = append(errs, errors.New("OIDC_ISSUER_URL is required in production"))
+		}
+		if c.OIDCAudience == "" {
+			errs = append(errs, errors.New("OIDC_AUDIENCE is required in production"))
 		}
 		secret := c.WebhookSharedSecret.Value()
 		if secret == "" {
@@ -245,6 +261,8 @@ func (c Config) LogValue() slog.Value {
 		slog.String("log_level", c.LogLevel),
 		slog.String("addr", c.Addr()),
 		slog.Bool("local_dev_auth_enabled", c.LocalDevAuthEnabled),
+		slog.String("oidc_issuer_url", c.OIDCIssuerURL),
+		slog.String("oidc_audience", c.OIDCAudience),
 		slog.Any("webhook_shared_secret", c.WebhookSharedSecret),
 		slog.Any("database_url", c.DatabaseURL),
 		slog.Duration("read_header_timeout", c.ReadHeaderTimeout),
@@ -275,6 +293,24 @@ func validateDatabaseURL(raw string, prod bool) error {
 		if strings.EqualFold(u.Query().Get("sslmode"), "disable") {
 			return errors.New("DATABASE_URL must not disable TLS (sslmode=disable) in production")
 		}
+	}
+	return nil
+}
+
+func validateOIDCIssuerURL(raw string, prod bool) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid OIDC_ISSUER_URL: %w", err)
+	}
+	if u.Host == "" {
+		return errors.New("OIDC_ISSUER_URL must include a host")
+	}
+	if prod {
+		if u.Scheme != "https" {
+			return errors.New("OIDC_ISSUER_URL must use https in production")
+		}
+	} else if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("OIDC_ISSUER_URL scheme must be http or https; got %q", u.Scheme)
 	}
 	return nil
 }
