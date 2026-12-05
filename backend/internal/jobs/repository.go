@@ -1,0 +1,392 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"time"
+
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	StatusPending    = "pending"
+	StatusLeased     = "leased"
+	StatusCompleted  = "completed"
+	StatusDeadLetter = "dead_letter"
+
+	defaultMaxAttempts = 5
+	maxClaimLimit      = 100
+	maxErrorLen        = 2000
+)
+
+// ErrLeaseLost is returned when completing or failing a job whose lease is no longer held by the worker.
+var ErrLeaseLost = errors.New("job lease not held by worker")
+
+// Job represents a durable background task persisted in PostgreSQL.
+type Job struct {
+	ID             uuid.UUID
+	OrganizationID uuid.UUID
+	JobType        string
+	DedupKey       *string
+	Payload        map[string]any
+	Status         string
+	Attempts       int
+	MaxAttempts    int
+	RunAfter       time.Time
+	LeasedBy       *string
+	LeasedUntil    *time.Time
+	LastError      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	CompletedAt    *time.Time
+}
+
+// OutboxEvent represents an event recorded atomically alongside domain mutations.
+type OutboxEvent struct {
+	ID             uuid.UUID
+	OrganizationID uuid.UUID
+	AggregateType  string
+	AggregateID    uuid.UUID
+	EventType      string
+	Payload        map[string]any
+	Status         string
+	CreatedAt      time.Time
+	PublishedAt    *time.Time
+}
+
+// EnqueueParams configures a durable job insertion.
+type EnqueueParams struct {
+	OrganizationID uuid.UUID
+	JobType        string
+	DedupKey       *string
+	Payload        map[string]any
+	MaxAttempts    int
+	RunAfter       time.Time
+}
+
+// Repository manages transactional outbox events and durable job leasing.
+type Repository struct {
+	pool *pgxpool.Pool
+}
+
+// NewRepository creates a jobs Repository backed by pool.
+func NewRepository(pool *pgxpool.Pool) *Repository {
+	return &Repository{pool: pool}
+}
+
+// AppendOutboxTx records an outbox event inside the caller's transaction.
+func (r *Repository) AppendOutboxTx(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, aggregateType string, aggregateID uuid.UUID, eventType string, payload map[string]any) (OutboxEvent, error) {
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return OutboxEvent{}, fmt.Errorf("marshal outbox payload: %w", err)
+	}
+
+	id := uuid.New()
+	var ev OutboxEvent
+	var rawPayload []byte
+	err = tx.QueryRow(ctx, `
+		INSERT INTO outbox_events (id, organization_id, aggregate_type, aggregate_id, event_type, payload)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, organization_id, aggregate_type, aggregate_id, event_type, payload, status, created_at, published_at
+	`, id, orgID, aggregateType, aggregateID, eventType, payloadJSON).Scan(
+		&ev.ID, &ev.OrganizationID, &ev.AggregateType, &ev.AggregateID, &ev.EventType, &rawPayload, &ev.Status, &ev.CreatedAt, &ev.PublishedAt,
+	)
+	if err != nil {
+		return OutboxEvent{}, database.MapPgError("append outbox event", err)
+	}
+	if err := json.Unmarshal(rawPayload, &ev.Payload); err != nil {
+		return OutboxEvent{}, fmt.Errorf("unmarshal outbox payload: %w", err)
+	}
+	return ev, nil
+}
+
+// EnqueueTx inserts a durable job inside the caller's transaction.
+func (r *Repository) EnqueueTx(ctx context.Context, tx pgx.Tx, params EnqueueParams) (Job, error) {
+	payload := params.Payload
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return Job{}, fmt.Errorf("marshal job payload: %w", err)
+	}
+
+	maxAttempts := params.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = defaultMaxAttempts
+	}
+	runAfter := params.RunAfter.UTC()
+	if runAfter.IsZero() {
+		runAfter = time.Now().UTC()
+	}
+
+	id := uuid.New()
+	var job Job
+	var rawPayload []byte
+	err = tx.QueryRow(ctx, `
+		INSERT INTO jobs (id, organization_id, job_type, dedup_key, payload, max_attempts, run_after)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING id, organization_id, job_type, dedup_key, payload, status, attempts, max_attempts,
+		          run_after, leased_by, leased_until, last_error, created_at, updated_at, completed_at
+	`, id, params.OrganizationID, params.JobType, params.DedupKey, payloadJSON, maxAttempts, runAfter).Scan(
+		&job.ID, &job.OrganizationID, &job.JobType, &job.DedupKey, &rawPayload, &job.Status,
+		&job.Attempts, &job.MaxAttempts, &job.RunAfter, &job.LeasedBy, &job.LeasedUntil,
+		&job.LastError, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt,
+	)
+	if err != nil {
+		return Job{}, database.MapPgError("enqueue job", err)
+	}
+	if err := json.Unmarshal(rawPayload, &job.Payload); err != nil {
+		return Job{}, fmt.Errorf("unmarshal job payload: %w", err)
+	}
+	return job, nil
+}
+
+// ClaimBatch atomically claims up to limit runnable jobs using FOR UPDATE SKIP LOCKED.
+// Expired leases with remaining attempts are reclaimed; expired leases that exhausted
+// max_attempts are moved to dead_letter.
+func (r *Repository) ClaimBatch(ctx context.Context, workerID string, limit int, leaseDuration time.Duration) ([]Job, error) {
+	if workerID == "" {
+		return nil, errors.New("workerID is required")
+	}
+	if limit <= 0 {
+		limit = 1
+	}
+	if limit > maxClaimLimit {
+		limit = maxClaimLimit
+	}
+	if leaseDuration <= 0 {
+		leaseDuration = 30 * time.Second
+	}
+
+	var claimed []Job
+	err := database.WithTx(ctx, r.pool, func(tx pgx.Tx) error {
+		// Move expired leases that have exhausted attempts into dead_letter before claiming.
+		if _, err := tx.Exec(ctx, `
+			UPDATE jobs
+			SET status = 'dead_letter',
+			    leased_by = NULL,
+			    leased_until = NULL,
+			    last_error = CASE WHEN last_error = '' THEN 'lease expired after max attempts' ELSE last_error END,
+			    updated_at = NOW()
+			WHERE status = 'leased'
+			  AND leased_until <= NOW()
+			  AND attempts >= max_attempts
+		`); err != nil {
+			return fmt.Errorf("dead-letter expired jobs: %w", err)
+		}
+
+		leaseMs := leaseDuration.Milliseconds()
+		if leaseMs <= 0 {
+			leaseMs = 1
+		}
+
+		rows, err := tx.Query(ctx, `
+			WITH candidate AS (
+				SELECT id
+				FROM jobs
+				WHERE (
+					(status = 'pending' AND run_after <= NOW())
+					OR (status = 'leased' AND leased_until <= NOW())
+				)
+				  AND attempts < max_attempts
+				ORDER BY run_after ASC, created_at ASC
+				LIMIT $3
+				FOR UPDATE SKIP LOCKED
+			)
+			UPDATE jobs j
+			SET status = 'leased',
+			    attempts = j.attempts + 1,
+			    leased_by = $1,
+			    leased_until = NOW() + ($2::bigint * INTERVAL '1 millisecond'),
+			    updated_at = NOW()
+			FROM candidate
+			WHERE j.id = candidate.id
+			RETURNING j.id, j.organization_id, j.job_type, j.dedup_key, j.payload, j.status,
+			          j.attempts, j.max_attempts, j.run_after, j.leased_by, j.leased_until,
+			          j.last_error, j.created_at, j.updated_at, j.completed_at
+		`, workerID, leaseMs, limit)
+		if err != nil {
+			return fmt.Errorf("claim job batch: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var job Job
+			var rawPayload []byte
+			if err := rows.Scan(
+				&job.ID, &job.OrganizationID, &job.JobType, &job.DedupKey, &rawPayload, &job.Status,
+				&job.Attempts, &job.MaxAttempts, &job.RunAfter, &job.LeasedBy, &job.LeasedUntil,
+				&job.LastError, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt,
+			); err != nil {
+				return fmt.Errorf("scan claimed job: %w", err)
+			}
+			if err := json.Unmarshal(rawPayload, &job.Payload); err != nil {
+				return fmt.Errorf("unmarshal claimed job payload: %w", err)
+			}
+			claimed = append(claimed, job)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
+}
+
+// Complete marks a leased job completed if and only if workerID still holds the lease.
+func (r *Repository) Complete(ctx context.Context, jobID uuid.UUID, workerID string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE jobs
+		SET status = 'completed',
+		    leased_by = NULL,
+		    leased_until = NULL,
+		    completed_at = NOW(),
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'leased'
+		  AND leased_by = $2
+	`, jobID, workerID)
+	if err != nil {
+		return fmt.Errorf("complete job: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+// Fail records a job failure while holding the lease, scheduling a retry with backoff
+// or moving the job to dead_letter once attempts >= max_attempts.
+func (r *Repository) Fail(ctx context.Context, jobID uuid.UUID, workerID, errMsg string, backoff time.Duration) error {
+	if len(errMsg) > maxErrorLen {
+		errMsg = errMsg[:maxErrorLen]
+	}
+	if backoff < 0 {
+		backoff = 0
+	}
+
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE jobs
+		SET status = CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'pending' END,
+		    run_after = CASE WHEN attempts >= max_attempts THEN run_after ELSE NOW() + ($3::bigint * INTERVAL '1 millisecond') END,
+		    leased_by = NULL,
+		    leased_until = NULL,
+		    last_error = $4,
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'leased'
+		  AND leased_by = $2
+	`, jobID, workerID, backoff.Milliseconds(), errMsg)
+	if err != nil {
+		return fmt.Errorf("fail job: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
+// GetJobByID fetches a job strictly scoped to orgID.
+func (r *Repository) GetJobByID(ctx context.Context, orgID, jobID uuid.UUID) (Job, error) {
+	var job Job
+	var rawPayload []byte
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, organization_id, job_type, dedup_key, payload, status, attempts, max_attempts,
+		       run_after, leased_by, leased_until, last_error, created_at, updated_at, completed_at
+		FROM jobs
+		WHERE organization_id = $1 AND id = $2
+	`, orgID, jobID).Scan(
+		&job.ID, &job.OrganizationID, &job.JobType, &job.DedupKey, &rawPayload, &job.Status,
+		&job.Attempts, &job.MaxAttempts, &job.RunAfter, &job.LeasedBy, &job.LeasedUntil,
+		&job.LastError, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Job{}, database.ErrNotFound
+		}
+		return Job{}, fmt.Errorf("get job: %w", err)
+	}
+	if err := json.Unmarshal(rawPayload, &job.Payload); err != nil {
+		return Job{}, fmt.Errorf("unmarshal job payload: %w", err)
+	}
+	return job, nil
+}
+
+// ListOutboxByOrg lists outbox events strictly scoped to orgID.
+func (r *Repository) ListOutboxByOrg(ctx context.Context, orgID uuid.UUID, limit int) ([]OutboxEvent, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, organization_id, aggregate_type, aggregate_id, event_type, payload, status, created_at, published_at
+		FROM outbox_events
+		WHERE organization_id = $1
+		ORDER BY created_at ASC
+		LIMIT $2
+	`, orgID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list outbox events: %w", err)
+	}
+	defer rows.Close()
+
+	var out []OutboxEvent
+	for rows.Next() {
+		var ev OutboxEvent
+		var rawPayload []byte
+		if err := rows.Scan(
+			&ev.ID, &ev.OrganizationID, &ev.AggregateType, &ev.AggregateID, &ev.EventType, &rawPayload, &ev.Status, &ev.CreatedAt, &ev.PublishedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan outbox event: %w", err)
+		}
+		if err := json.Unmarshal(rawPayload, &ev.Payload); err != nil {
+			return nil, fmt.Errorf("unmarshal outbox payload: %w", err)
+		}
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+// ComputeBackoff returns bounded exponential backoff with symmetric jitter for attempt >= 1.
+func ComputeBackoff(attempt int, base, maxDelay time.Duration, jitterFraction float64) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	if base <= 0 {
+		base = time.Second
+	}
+	if maxDelay < base {
+		maxDelay = base
+	}
+	if jitterFraction < 0 {
+		jitterFraction = 0
+	}
+	if jitterFraction > 0.5 {
+		jitterFraction = 0.5
+	}
+
+	exp := math.Pow(2, float64(attempt-1))
+	delay := float64(base) * exp
+	if delay > float64(maxDelay) {
+		delay = float64(maxDelay)
+	}
+	if jitterFraction > 0 {
+		// Apply +/- jitterFraction around delay using math/rand/v2.
+		delta := delay * jitterFraction * (2*rand.Float64() - 1)
+		delay += delta
+	}
+	if delay < 0 {
+		return 0
+	}
+	return time.Duration(delay)
+}
