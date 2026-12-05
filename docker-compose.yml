@@ -108,6 +108,26 @@ services:
     networks:
       - incidentiq_net
 
+  # Grafana Tempo distributed trace backend (enabled via `--profile observability`).
+  tempo:
+    image: ${TEMPO_IMAGE:-grafana/tempo:3.1.0}
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo/tempo-config.yaml:/etc/tempo.yaml:ro
+      - incidentiq_tempo_data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3200/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+    networks:
+      - incidentiq_net
+
 volumes:
   incidentiq_postgres_data:
     name: incidentiq_postgres_data
@@ -117,6 +137,8 @@ volumes:
     name: incidentiq_prometheus_data
   incidentiq_loki_data:
     name: incidentiq_loki_data
+  incidentiq_tempo_data:
+    name: incidentiq_tempo_data
 
 networks:
   incidentiq_net:

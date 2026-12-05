@@ -23,8 +23,6 @@ processors:
     send_batch_max_size: 2048
 
 exporters:
-  debug:
-    verbosity: basic
   otlphttp/prometheus:
     endpoint: http://prometheus:9090/api/v1/otlp
     tls:
@@ -40,6 +38,19 @@ exporters:
       max_elapsed_time: 120s
   otlphttp/loki:
     endpoint: http://loki:3100/otlp
+    tls:
+      insecure: true
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 2000
+    retry_on_failure:
+      enabled: true
+      initial_interval: 2s
+      max_interval: 30s
+      max_elapsed_time: 120s
+  otlp/tempo:
+    endpoint: tempo:4317
     tls:
       insecure: true
     sending_queue:
@@ -69,7 +80,7 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [debug]
+      exporters: [otlp/tempo]
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, batch]
