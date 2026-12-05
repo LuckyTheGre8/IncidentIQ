@@ -15,6 +15,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/health"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/httpserver"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/security"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/services"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -52,9 +53,13 @@ func NewHandler(deps Dependencies) http.Handler {
 		auditRecorder = auditRepo
 	}
 
+	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
+	webhookLimiter := security.NewRateLimiter(deps.Config.WebhookRateLimitRPS, deps.Config.WebhookRateLimitBurst)
+
 	authChain := func(h http.Handler) http.Handler {
 		return httpserver.Chain(
 			h,
+			apiLimiter.Middleware,
 			auth.RequireAuth(deps.Authenticator, logger),
 			auth.ResolveUser(userStore, logger),
 		)
@@ -63,9 +68,18 @@ func NewHandler(deps Dependencies) http.Handler {
 	orgPerm := func(perm auth.Permission, h http.Handler) http.Handler {
 		return httpserver.Chain(
 			h,
+			apiLimiter.Middleware,
 			auth.RequireAuth(deps.Authenticator, logger),
 			auth.ResolveUser(userStore, logger),
 			auth.RequireOrgPermission(userStore, auditRecorder, perm, logger),
+		)
+	}
+
+	webhookChain := func(h http.Handler) http.Handler {
+		return httpserver.Chain(
+			h,
+			webhookLimiter.Middleware,
+			security.WebhookAuthMiddleware(deps.Config.WebhookSharedSecret, deps.Config.WebhookMaxBodyBytes, deps.Config.WebhookReplayWindow, logger),
 		)
 	}
 
@@ -88,6 +102,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, auditRepo))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
+
+			mux.Handle("POST /api/v1/webhooks/alertmanager", webhookChain(http.HandlerFunc(handleAlertmanagerWebhookBaseline)))
 		},
 	})
 
@@ -269,6 +285,12 @@ func handleListAudit(repo *audit.Repository) http.HandlerFunc {
 		}
 		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 	}
+}
+
+func handleAlertmanagerWebhookBaseline(w http.ResponseWriter, _ *http.Request) {
+	httpserver.WriteJSON(w, http.StatusAccepted, map[string]string{
+		"status": "authenticated_pending_cp09_intake",
+	})
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {

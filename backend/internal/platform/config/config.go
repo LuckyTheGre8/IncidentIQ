@@ -53,23 +53,29 @@ func (s Secret) Value() string {
 
 // Config holds validated runtime configuration for the IncidentIQ API server.
 type Config struct {
-	Env                 string
-	LogLevel            string
-	APIHost             string
-	APIPort             int
-	LocalDevAuthEnabled bool
-	LocalDevAuthSecret  Secret
-	OIDCIssuerURL       string
-	OIDCAudience        string
-	WebhookSharedSecret Secret
-	DatabaseURL         Secret
-	ReadHeaderTimeout   time.Duration
-	ReadTimeout         time.Duration
-	WriteTimeout        time.Duration
-	IdleTimeout         time.Duration
-	ShutdownTimeout     time.Duration
-	MaxBodyBytes        int64
-	CORSAllowedOrigins  []string
+	Env                   string
+	LogLevel              string
+	APIHost               string
+	APIPort               int
+	LocalDevAuthEnabled   bool
+	LocalDevAuthSecret    Secret
+	OIDCIssuerURL         string
+	OIDCAudience          string
+	WebhookSharedSecret   Secret
+	DatabaseURL           Secret
+	ReadHeaderTimeout     time.Duration
+	ReadTimeout           time.Duration
+	WriteTimeout          time.Duration
+	IdleTimeout           time.Duration
+	ShutdownTimeout       time.Duration
+	MaxBodyBytes          int64
+	WebhookMaxBodyBytes   int64
+	WebhookReplayWindow   time.Duration
+	RateLimitRPS          float64
+	RateLimitBurst        int
+	WebhookRateLimitRPS   float64
+	WebhookRateLimitBurst int
+	CORSAllowedOrigins    []string
 }
 
 // Load reads configuration from process environment variables and validates it.
@@ -80,21 +86,27 @@ func Load() (Config, error) {
 // LoadFromEnv reads configuration using the supplied lookup function and validates it.
 func LoadFromEnv(getenv func(string) string) (Config, error) {
 	cfg := Config{
-		Env:                 defaultString(getenv("INCIDENTIQ_ENV"), EnvDevelopment),
-		LogLevel:            strings.ToLower(defaultString(getenv("LOG_LEVEL"), "info")),
-		APIHost:             defaultString(getenv("API_HOST"), "127.0.0.1"),
-		APIPort:             8080,
-		LocalDevAuthSecret:  Secret(strings.TrimSpace(getenv("LOCAL_DEV_AUTH_SECRET"))),
-		OIDCIssuerURL:       strings.TrimSpace(getenv("OIDC_ISSUER_URL")),
-		OIDCAudience:        strings.TrimSpace(getenv("OIDC_AUDIENCE")),
-		WebhookSharedSecret: Secret(strings.TrimSpace(getenv("WEBHOOK_SHARED_SECRET"))),
-		DatabaseURL:         Secret(strings.TrimSpace(getenv("DATABASE_URL"))),
-		ReadHeaderTimeout:   5 * time.Second,
-		ReadTimeout:         15 * time.Second,
-		WriteTimeout:        30 * time.Second,
-		IdleTimeout:         60 * time.Second,
-		ShutdownTimeout:     15 * time.Second,
-		MaxBodyBytes:        1 << 20, // 1 MiB
+		Env:                   defaultString(getenv("INCIDENTIQ_ENV"), EnvDevelopment),
+		LogLevel:              strings.ToLower(defaultString(getenv("LOG_LEVEL"), "info")),
+		APIHost:               defaultString(getenv("API_HOST"), "127.0.0.1"),
+		APIPort:               8080,
+		LocalDevAuthSecret:    Secret(strings.TrimSpace(getenv("LOCAL_DEV_AUTH_SECRET"))),
+		OIDCIssuerURL:         strings.TrimSpace(getenv("OIDC_ISSUER_URL")),
+		OIDCAudience:          strings.TrimSpace(getenv("OIDC_AUDIENCE")),
+		WebhookSharedSecret:   Secret(strings.TrimSpace(getenv("WEBHOOK_SHARED_SECRET"))),
+		DatabaseURL:           Secret(strings.TrimSpace(getenv("DATABASE_URL"))),
+		ReadHeaderTimeout:     5 * time.Second,
+		ReadTimeout:           15 * time.Second,
+		WriteTimeout:          30 * time.Second,
+		IdleTimeout:           60 * time.Second,
+		ShutdownTimeout:       15 * time.Second,
+		MaxBodyBytes:          1 << 20,   // 1 MiB
+		WebhookMaxBodyBytes:   512 << 10, // 512 KiB
+		WebhookReplayWindow:   5 * time.Minute,
+		RateLimitRPS:          20,
+		RateLimitBurst:        40,
+		WebhookRateLimitRPS:   10,
+		WebhookRateLimitBurst: 20,
 	}
 
 	var parseErrs []error
@@ -122,6 +134,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	parseDurationField(getenv, "API_WRITE_TIMEOUT", &cfg.WriteTimeout, &parseErrs)
 	parseDurationField(getenv, "API_IDLE_TIMEOUT", &cfg.IdleTimeout, &parseErrs)
 	parseDurationField(getenv, "API_SHUTDOWN_TIMEOUT", &cfg.ShutdownTimeout, &parseErrs)
+	parseDurationField(getenv, "WEBHOOK_REPLAY_WINDOW", &cfg.WebhookReplayWindow, &parseErrs)
 
 	if raw := strings.TrimSpace(getenv("API_MAX_BODY_BYTES")); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
@@ -131,6 +144,20 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 			cfg.MaxBodyBytes = n
 		}
 	}
+
+	if raw := strings.TrimSpace(getenv("WEBHOOK_MAX_BODY_BYTES")); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			parseErrs = append(parseErrs, fmt.Errorf("invalid WEBHOOK_MAX_BODY_BYTES %q: %w", raw, err))
+		} else {
+			cfg.WebhookMaxBodyBytes = n
+		}
+	}
+
+	parseFloatField(getenv, "RATE_LIMIT_RPS", &cfg.RateLimitRPS, &parseErrs)
+	parseIntField(getenv, "RATE_LIMIT_BURST", &cfg.RateLimitBurst, &parseErrs)
+	parseFloatField(getenv, "WEBHOOK_RATE_LIMIT_RPS", &cfg.WebhookRateLimitRPS, &parseErrs)
+	parseIntField(getenv, "WEBHOOK_RATE_LIMIT_BURST", &cfg.WebhookRateLimitBurst, &parseErrs)
 
 	if raw := strings.TrimSpace(getenv("CORS_ALLOWED_ORIGINS")); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
@@ -198,6 +225,24 @@ func (c Config) Validate() error {
 	}
 	if c.MaxBodyBytes < minBodyBytes || c.MaxBodyBytes > maxBodyBytes {
 		errs = append(errs, fmt.Errorf("API_MAX_BODY_BYTES must be between %d and %d; got %d", minBodyBytes, maxBodyBytes, c.MaxBodyBytes))
+	}
+	if c.WebhookMaxBodyBytes < minBodyBytes || c.WebhookMaxBodyBytes > maxBodyBytes {
+		errs = append(errs, fmt.Errorf("WEBHOOK_MAX_BODY_BYTES must be between %d and %d; got %d", minBodyBytes, maxBodyBytes, c.WebhookMaxBodyBytes))
+	}
+	if c.WebhookReplayWindow <= 0 {
+		errs = append(errs, errors.New("WEBHOOK_REPLAY_WINDOW must be positive"))
+	}
+	if c.RateLimitRPS <= 0 {
+		errs = append(errs, errors.New("RATE_LIMIT_RPS must be positive"))
+	}
+	if c.RateLimitBurst < 1 {
+		errs = append(errs, errors.New("RATE_LIMIT_BURST must be at least 1"))
+	}
+	if c.WebhookRateLimitRPS <= 0 {
+		errs = append(errs, errors.New("WEBHOOK_RATE_LIMIT_RPS must be positive"))
+	}
+	if c.WebhookRateLimitBurst < 1 {
+		errs = append(errs, errors.New("WEBHOOK_RATE_LIMIT_BURST must be at least 1"))
 	}
 
 	for _, origin := range c.CORSAllowedOrigins {
@@ -335,6 +380,32 @@ func parseDurationField(getenv func(string) string, key string, target *time.Dur
 		return
 	}
 	*target = d
+}
+
+func parseIntField(getenv func(string) string, key string, target *int, errs *[]error) {
+	raw := strings.TrimSpace(getenv(key))
+	if raw == "" {
+		return
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("invalid %s %q: %w", key, raw, err))
+		return
+	}
+	*target = v
+}
+
+func parseFloatField(getenv func(string) string, key string, target *float64, errs *[]error) {
+	raw := strings.TrimSpace(getenv(key))
+	if raw == "" {
+		return
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("invalid %s %q: %w", key, raw, err))
+		return
+	}
+	*target = v
 }
 
 func defaultString(val, fallback string) string {
