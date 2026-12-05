@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'up-observability', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'verify-observability', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-test-integration', 'backend-build', 'backend-migrate-up', 'backend-migrate-down', 'backend-migrate-status', 'demo-fmt', 'demo-vet', 'demo-test', 'demo-build')]
+    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'up-observability', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'verify-observability', 'verify-alerting', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-test-integration', 'backend-build', 'backend-migrate-up', 'backend-migrate-down', 'backend-migrate-status', 'demo-fmt', 'demo-vet', 'demo-test', 'demo-build')]
     [string]$Task = 'help',
 
     [switch]$ConfirmReset
@@ -43,6 +43,7 @@ try {
             Write-Output "  reset           DESTRUCTIVE: delete local containers and volumes (-ConfirmReset)"
             Write-Output "  verify-hygiene           Run repository hygiene and markdown link checks"
             Write-Output "  verify-observability     Validate observability pipeline configs and label rules"
+            Write-Output "  verify-alerting          Validate Prometheus rules, Alertmanager config, and samples"
             Write-Output "  backend-fmt              Format Go backend source files with gofmt"
             Write-Output "  backend-vet              Run go vet across the Go backend"
             Write-Output "  backend-test             Run Go backend unit tests"
@@ -141,6 +142,11 @@ try {
             $pythonCmd = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
             & $pythonCmd scripts/verify_observability.py
             if ($LASTEXITCODE -ne 0) { throw 'Observability validation failed.' }
+        }
+        'verify-alerting' {
+            $pythonCmd = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
+            & $pythonCmd scripts/verify_alerting.py
+            if ($LASTEXITCODE -ne 0) { throw 'Alerting validation failed.' }
         }
         'backend-fmt' {
             Push-Location 'backend'

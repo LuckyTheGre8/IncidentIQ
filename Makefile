@@ -2,7 +2,7 @@
 
 COMPOSE := docker compose
 
-.PHONY: help env check-env compose-config up up-redis up-observability down ps logs psql redis-cli reset verify-hygiene verify-observability backend-fmt backend-vet backend-test backend-test-integration backend-build backend-migrate-up backend-migrate-down backend-migrate-status demo-fmt demo-vet demo-test demo-build
+.PHONY: help env check-env compose-config up up-redis up-observability down ps logs psql redis-cli reset verify-hygiene verify-observability verify-alerting backend-fmt backend-vet backend-test backend-test-integration backend-build backend-migrate-up backend-migrate-down backend-migrate-status demo-fmt demo-vet demo-test demo-build
 
 help: ## Show available IncidentIQ development tasks
 	@echo "IncidentIQ development tasks:"
@@ -70,6 +70,9 @@ verify-hygiene: ## Run repository hygiene and markdown link checks
 
 verify-observability: ## Validate observability pipeline configs and label rules
 	@python3 scripts/verify_observability.py
+
+verify-alerting: ## Validate Prometheus alert rules, Alertmanager config, and sample payloads
+	@python3 scripts/verify_alerting.py
 
 backend-fmt: ## Format Go backend source files with gofmt
 	@cd backend && gofmt -w .
