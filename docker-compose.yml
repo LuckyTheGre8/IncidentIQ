@@ -88,6 +88,26 @@ services:
     networks:
       - incidentiq_net
 
+  # Grafana Loki log store with low-cardinality labels & structured metadata (enabled via `--profile observability`).
+  loki:
+    image: ${LOKI_IMAGE:-grafana/loki:3.7.11}
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - ./observability/loki/loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - incidentiq_loki_data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3100/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+    networks:
+      - incidentiq_net
+
 volumes:
   incidentiq_postgres_data:
     name: incidentiq_postgres_data
@@ -95,6 +115,8 @@ volumes:
     name: incidentiq_redis_data
   incidentiq_prometheus_data:
     name: incidentiq_prometheus_data
+  incidentiq_loki_data:
+    name: incidentiq_loki_data
 
 networks:
   incidentiq_net:
