@@ -14,11 +14,12 @@ import (
 )
 
 type traceCorrelatedHandler struct {
-	inner      slog.Handler
-	otelLogger otellog.Logger
-	service    string
-	version    string
-	env        string
+	inner        slog.Handler
+	otelLogger   otellog.Logger
+	service      string
+	version      string
+	env          string
+	deploymentID string
 }
 
 func newCorrelatedLogger(w io.Writer, lp *sdklog.LoggerProvider, cfg Config) *slog.Logger {
@@ -43,11 +44,12 @@ func newCorrelatedLogger(w io.Writer, lp *sdklog.LoggerProvider, cfg Config) *sl
 	}
 
 	return slog.New(&traceCorrelatedHandler{
-		inner:      jsonHandler,
-		otelLogger: otelLog,
-		service:    cfg.ServiceName,
-		version:    cfg.ServiceVersion,
-		env:        cfg.Environment,
+		inner:        jsonHandler,
+		otelLogger:   otelLog,
+		service:      cfg.ServiceName,
+		version:      cfg.ServiceVersion,
+		env:          cfg.Environment,
+		deploymentID: cfg.DeploymentID,
 	})
 }
 
@@ -61,6 +63,7 @@ func (h *traceCorrelatedHandler) Handle(ctx context.Context, r slog.Record) erro
 		slog.String("service.name", h.service),
 		slog.String("service.version", h.version),
 		slog.String("deployment.environment", h.env),
+		slog.String("deployment.id", h.deploymentID),
 	)
 
 	sc := trace.SpanContextFromContext(ctx)
@@ -92,21 +95,23 @@ func (h *traceCorrelatedHandler) Handle(ctx context.Context, r slog.Record) erro
 
 func (h *traceCorrelatedHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	return &traceCorrelatedHandler{
-		inner:      h.inner.WithAttrs(attrs),
-		otelLogger: h.otelLogger,
-		service:    h.service,
-		version:    h.version,
-		env:        h.env,
+		inner:        h.inner.WithAttrs(attrs),
+		otelLogger:   h.otelLogger,
+		service:      h.service,
+		version:      h.version,
+		env:          h.env,
+		deploymentID: h.deploymentID,
 	}
 }
 
 func (h *traceCorrelatedHandler) WithGroup(name string) slog.Handler {
 	return &traceCorrelatedHandler{
-		inner:      h.inner.WithGroup(name),
-		otelLogger: h.otelLogger,
-		service:    h.service,
-		version:    h.version,
-		env:        h.env,
+		inner:        h.inner.WithGroup(name),
+		otelLogger:   h.otelLogger,
+		service:      h.service,
+		version:      h.version,
+		env:          h.env,
+		deploymentID: h.deploymentID,
 	}
 }
 

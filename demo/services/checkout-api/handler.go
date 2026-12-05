@@ -36,6 +36,7 @@ func NewServer(ordersBaseURL string, httpClient *http.Client, rt *telemetry.Runt
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
+	mux.HandleFunc("GET /metadata", rt.MetadataHandler())
 	mux.HandleFunc("GET /api/orders", s.handleListOrders)
 	mux.HandleFunc("POST /api/checkout", s.handleCheckout)
 

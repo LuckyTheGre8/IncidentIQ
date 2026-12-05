@@ -31,6 +31,7 @@ func NewServer(store Store, rt *telemetry.Runtime) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /readyz", s.handleReady)
+	mux.HandleFunc("GET /metadata", rt.MetadataHandler())
 	mux.HandleFunc("GET /orders", s.handleListOrders)
 	mux.HandleFunc("POST /orders", s.handleCreateOrder)
 

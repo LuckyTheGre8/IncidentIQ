@@ -29,8 +29,12 @@ import (
 // Config configures OpenTelemetry SDK pipelines (traces, metrics, logs) for a demo service.
 type Config struct {
 	ServiceName       string
+	ServiceNamespace  string
 	ServiceVersion    string
 	Environment       string
+	DeploymentID      string
+	CommitSHA         string
+	OwnerTeam         string
 	OTLPEndpoint      string
 	LogWriter         io.Writer
 	ExtraSpanProc     sdktrace.SpanProcessor
@@ -51,6 +55,7 @@ type Runtime struct {
 
 	serviceName string
 	environment string
+	metadata    ServiceMetadata
 }
 
 // Setup initializes OpenTelemetry tracing, metrics, correlated JSON logs, and W3C propagation.
@@ -58,18 +63,35 @@ func Setup(ctx context.Context, cfg Config) (*Runtime, error) {
 	if strings.TrimSpace(cfg.ServiceName) == "" {
 		return nil, errors.New("ServiceName is required")
 	}
+	if cfg.ServiceNamespace == "" {
+		cfg.ServiceNamespace = "incidentiq-demo"
+	}
 	if cfg.ServiceVersion == "" {
 		cfg.ServiceVersion = "0.1.0"
 	}
 	if cfg.Environment == "" {
 		cfg.Environment = "demo"
 	}
+	if cfg.DeploymentID == "" {
+		cfg.DeploymentID = "deploy-local-001"
+	}
+	if cfg.CommitSHA == "" {
+		cfg.CommitSHA = "local-dev"
+	}
+	if cfg.OwnerTeam == "" {
+		cfg.OwnerTeam = "demo-platform"
+	}
 
 	res, err := resource.New(ctx,
 		resource.WithAttributes(
 			semconv.ServiceName(cfg.ServiceName),
+			semconv.ServiceNamespace(cfg.ServiceNamespace),
 			semconv.ServiceVersion(cfg.ServiceVersion),
 			attribute.String("deployment.environment.name", cfg.Environment),
+			attribute.String("deployment.id", cfg.DeploymentID),
+			attribute.String("vcs.commit.sha", cfg.CommitSHA),
+			attribute.String("service.owner", cfg.OwnerTeam),
+			attribute.String("telemetry.contract.version", ContractVersion),
 		),
 	)
 	if err != nil {
@@ -150,6 +172,7 @@ func Setup(ctx context.Context, cfg Config) (*Runtime, error) {
 		Logger:         newCorrelatedLogger(cfg.LogWriter, lp, cfg),
 		serviceName:    cfg.ServiceName,
 		environment:    cfg.Environment,
+		metadata:       buildMetadata(cfg),
 	}, nil
 }
 

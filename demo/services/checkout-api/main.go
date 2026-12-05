@@ -17,12 +17,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	rt, err := telemetry.Setup(ctx, telemetry.Config{
-		ServiceName:    "checkout-api",
-		ServiceVersion: envOrDefault("SERVICE_VERSION", "0.1.0"),
-		Environment:    envOrDefault("DEPLOYMENT_ENVIRONMENT", "demo"),
-		OTLPEndpoint:   os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
-	})
+	rt, err := telemetry.Setup(ctx, telemetry.ConfigFromEnv("checkout-api"))
 	if err != nil {
 		log.Fatalf("telemetry setup failed: %v", err)
 	}
@@ -31,6 +26,7 @@ func main() {
 		defer cancel()
 		_ = rt.Shutdown(shutdownCtx)
 	}()
+	rt.EmitDeploymentMarker(ctx)
 
 	ordersURL := envOrDefault("ORDERS_SERVICE_URL", "http://127.0.0.1:8091")
 	addr := envOrDefault("CHECKOUT_API_ADDR", "127.0.0.1:8090")
