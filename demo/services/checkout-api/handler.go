@@ -110,6 +110,7 @@ func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
 	payload, _ := json.Marshal(reqBody)
 	downstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.ordersBaseURL+"/orders", bytes.NewReader(payload))
 	if err != nil {
+		s.rt.RecordOrderOutcome(ctx, "error")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to build downstream order request"})
 		return
 	}
@@ -117,6 +118,8 @@ func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := s.httpClient.Do(downstreamReq)
 	if err != nil {
+		s.rt.RecordOrderOutcome(ctx, "error")
+		s.rt.Logger.ErrorContext(ctx, "downstream orders-service call failed", "error", err.Error())
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "orders-service request failed"})
 		return
 	}
@@ -124,8 +127,16 @@ func (s *Server) handleCheckout(w http.ResponseWriter, r *http.Request) {
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
+		s.rt.RecordOrderOutcome(ctx, "error")
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to read orders-service response"})
 		return
+	}
+
+	if resp.StatusCode >= 400 {
+		s.rt.RecordOrderOutcome(ctx, "error")
+	} else {
+		s.rt.RecordOrderOutcome(ctx, "success")
+		s.rt.Logger.InfoContext(ctx, "checkout completed", "item_id", reqBody.ItemID, "quantity", reqBody.Quantity)
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

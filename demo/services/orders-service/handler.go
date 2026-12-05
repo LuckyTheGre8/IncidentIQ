@@ -84,6 +84,8 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
+		s.rt.RecordOrderOutcome(ctx, "error")
+		s.rt.Logger.WarnContext(ctx, "order creation rejected", "item_id", req.ItemID, "reason", err.Error())
 		if errors.Is(err, ErrUnknownItem) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown item_id"})
 			return
@@ -96,6 +98,8 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.rt.RecordOrderOutcome(ctx, "success")
+	s.rt.Logger.InfoContext(ctx, "order confirmed", "order_id", order.ID, "item_id", order.ItemID, "quantity", order.Quantity)
 	writeJSON(w, http.StatusCreated, order)
 }
 

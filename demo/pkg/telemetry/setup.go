@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -11,31 +13,47 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Config configures OpenTelemetry SDK pipelines for a demo service.
+// Config configures OpenTelemetry SDK pipelines (traces, metrics, logs) for a demo service.
 type Config struct {
-	ServiceName    string
-	ServiceVersion string
-	Environment    string
-	OTLPEndpoint   string
-	ExtraSpanProc  sdktrace.SpanProcessor
+	ServiceName       string
+	ServiceVersion    string
+	Environment       string
+	OTLPEndpoint      string
+	LogWriter         io.Writer
+	ExtraSpanProc     sdktrace.SpanProcessor
+	ExtraMetricReader sdkmetric.Reader
+	ExtraLogProc      sdklog.Processor
 }
 
-// Runtime holds initialized OpenTelemetry providers and shutdown hooks.
+// Runtime holds initialized OpenTelemetry providers, correlated logger, metrics, and shutdown hooks.
 type Runtime struct {
 	TracerProvider *sdktrace.TracerProvider
+	MeterProvider  *sdkmetric.MeterProvider
+	LoggerProvider *sdklog.LoggerProvider
 	Propagator     propagation.TextMapPropagator
 	Tracer         trace.Tracer
+	Meter          metric.Meter
+	Metrics        *Instruments
+	Logger         *slog.Logger
+
+	serviceName string
+	environment string
 }
 
-// Setup initializes OpenTelemetry tracing and W3C trace context propagation.
+// Setup initializes OpenTelemetry tracing, metrics, correlated JSON logs, and W3C propagation.
 func Setup(ctx context.Context, cfg Config) (*Runtime, error) {
 	if strings.TrimSpace(cfg.ServiceName) == "" {
 		return nil, errors.New("ServiceName is required")
@@ -58,32 +76,63 @@ func Setup(ctx context.Context, cfg Config) (*Runtime, error) {
 		return nil, fmt.Errorf("create otel resource: %w", err)
 	}
 
+	endpoint := strings.TrimSpace(cfg.OTLPEndpoint)
+
+	// 1. Tracing
 	tpOpts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(res),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
 	}
-
-	if endpoint := strings.TrimSpace(cfg.OTLPEndpoint); endpoint != "" {
-		expOpts := []otlptracehttp.Option{}
-		if strings.HasPrefix(endpoint, "http://") {
-			expOpts = append(expOpts, otlptracehttp.WithEndpointURL(endpoint), otlptracehttp.WithInsecure())
-		} else if strings.HasPrefix(endpoint, "https://") {
-			expOpts = append(expOpts, otlptracehttp.WithEndpointURL(endpoint))
-		} else {
-			expOpts = append(expOpts, otlpTraceEndpointOption(endpoint)...)
-		}
-		exp, err := otlptracehttp.New(ctx, expOpts...)
+	if endpoint != "" {
+		exp, err := newTraceExporter(ctx, endpoint)
 		if err != nil {
 			return nil, fmt.Errorf("create otlp trace exporter: %w", err)
 		}
 		tpOpts = append(tpOpts, sdktrace.WithBatcher(exp))
 	}
-
 	if cfg.ExtraSpanProc != nil {
 		tpOpts = append(tpOpts, sdktrace.WithSpanProcessor(cfg.ExtraSpanProc))
 	}
-
 	tp := sdktrace.NewTracerProvider(tpOpts...)
+
+	// 2. Metrics
+	mpOpts := []sdkmetric.Option{sdkmetric.WithResource(res)}
+	if endpoint != "" {
+		mexp, err := newMetricExporter(ctx, endpoint)
+		if err != nil {
+			_ = tp.Shutdown(ctx)
+			return nil, fmt.Errorf("create otlp metric exporter: %w", err)
+		}
+		mpOpts = append(mpOpts, sdkmetric.WithReader(sdkmetric.NewPeriodicReader(mexp, sdkmetric.WithInterval(10*time.Second))))
+	}
+	if cfg.ExtraMetricReader != nil {
+		mpOpts = append(mpOpts, sdkmetric.WithReader(cfg.ExtraMetricReader))
+	}
+	mp := sdkmetric.NewMeterProvider(mpOpts...)
+	meter := mp.Meter(cfg.ServiceName)
+	instruments, err := newInstruments(meter)
+	if err != nil {
+		_ = mp.Shutdown(ctx)
+		_ = tp.Shutdown(ctx)
+		return nil, err
+	}
+
+	// 3. Correlated Logs
+	lpOpts := []sdklog.LoggerProviderOption{sdklog.WithResource(res)}
+	if endpoint != "" {
+		lexp, err := newLogExporter(ctx, endpoint)
+		if err != nil {
+			_ = mp.Shutdown(ctx)
+			_ = tp.Shutdown(ctx)
+			return nil, fmt.Errorf("create otlp log exporter: %w", err)
+		}
+		lpOpts = append(lpOpts, sdklog.WithProcessor(sdklog.NewBatchProcessor(lexp)))
+	}
+	if cfg.ExtraLogProc != nil {
+		lpOpts = append(lpOpts, sdklog.WithProcessor(cfg.ExtraLogProc))
+	}
+	lp := sdklog.NewLoggerProvider(lpOpts...)
+
 	prop := propagation.NewCompositeTextMapPropagator(
 		propagation.TraceContext{},
 		propagation.Baggage{},
@@ -92,32 +141,74 @@ func Setup(ctx context.Context, cfg Config) (*Runtime, error) {
 
 	return &Runtime{
 		TracerProvider: tp,
+		MeterProvider:  mp,
+		LoggerProvider: lp,
 		Propagator:     prop,
 		Tracer:         tp.Tracer(cfg.ServiceName),
+		Meter:          meter,
+		Metrics:        instruments,
+		Logger:         newCorrelatedLogger(cfg.LogWriter, lp, cfg),
+		serviceName:    cfg.ServiceName,
+		environment:    cfg.Environment,
 	}, nil
 }
 
-func otlpTraceEndpointOption(endpoint string) []otlptracehttp.Option {
-	return []otlptracehttp.Option{
-		otlptracehttp.WithEndpoint(endpoint),
-		otlptracehttp.WithInsecure(),
+func newTraceExporter(ctx context.Context, endpoint string) (sdktrace.SpanExporter, error) {
+	if strings.HasPrefix(endpoint, "http://") {
+		return otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint), otlptracehttp.WithInsecure())
 	}
+	if strings.HasPrefix(endpoint, "https://") {
+		return otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint))
+	}
+	return otlptracehttp.New(ctx, otlptracehttp.WithEndpoint(endpoint), otlptracehttp.WithInsecure())
 }
 
-// Shutdown flushes and shuts down OpenTelemetry providers cleanly.
+func newMetricExporter(ctx context.Context, endpoint string) (sdkmetric.Exporter, error) {
+	if strings.HasPrefix(endpoint, "http://") {
+		return otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint), otlpmetrichttp.WithInsecure())
+	}
+	if strings.HasPrefix(endpoint, "https://") {
+		return otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint))
+	}
+	return otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpoint(endpoint), otlpmetrichttp.WithInsecure())
+}
+
+func newLogExporter(ctx context.Context, endpoint string) (sdklog.Exporter, error) {
+	if strings.HasPrefix(endpoint, "http://") {
+		return otlploghttp.New(ctx, otlploghttp.WithEndpointURL(endpoint), otlploghttp.WithInsecure())
+	}
+	if strings.HasPrefix(endpoint, "https://") {
+		return otlploghttp.New(ctx, otlploghttp.WithEndpointURL(endpoint))
+	}
+	return otlploghttp.New(ctx, otlploghttp.WithEndpoint(endpoint), otlploghttp.WithInsecure())
+}
+
+// Shutdown flushes and shuts down all OpenTelemetry providers cleanly.
 func (r *Runtime) Shutdown(ctx context.Context) error {
-	if r == nil || r.TracerProvider == nil {
+	if r == nil {
 		return nil
 	}
-	return r.TracerProvider.Shutdown(ctx)
+	var errs []error
+	if r.LoggerProvider != nil {
+		errs = append(errs, r.LoggerProvider.Shutdown(ctx))
+	}
+	if r.MeterProvider != nil {
+		errs = append(errs, r.MeterProvider.Shutdown(ctx))
+	}
+	if r.TracerProvider != nil {
+		errs = append(errs, r.TracerProvider.Shutdown(ctx))
+	}
+	return errors.Join(errs...)
 }
 
-// WrapHandler instruments an HTTP handler with OTel server spans and trace context extraction.
+// WrapHandler instruments an HTTP handler with OTel spans, RED metrics, and correlated access logs.
 func (r *Runtime) WrapHandler(operation string, h http.Handler) http.Handler {
+	observed := r.observeHTTP(h)
 	return otelhttp.NewHandler(
-		h,
+		observed,
 		operation,
 		otelhttp.WithTracerProvider(r.TracerProvider),
+		otelhttp.WithMeterProvider(r.MeterProvider),
 		otelhttp.WithPropagators(r.Propagator),
 		otelhttp.WithSpanNameFormatter(func(_ string, req *http.Request) string {
 			return req.Method + " " + req.URL.Path
@@ -135,7 +226,20 @@ func (r *Runtime) NewHTTPClient(timeout time.Duration) *http.Client {
 		Transport: otelhttp.NewTransport(
 			http.DefaultTransport,
 			otelhttp.WithTracerProvider(r.TracerProvider),
+			otelhttp.WithMeterProvider(r.MeterProvider),
 			otelhttp.WithPropagators(r.Propagator),
 		),
 	}
+}
+
+// RecordOrderOutcome increments the low-cardinality demo.orders.processed_total counter.
+func (r *Runtime) RecordOrderOutcome(ctx context.Context, outcome string) {
+	if r == nil || r.Metrics == nil {
+		return
+	}
+	r.Metrics.OrdersProcessed.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("service.name", r.serviceName),
+		attribute.String("deployment.environment", r.environment),
+		attribute.String("outcome", outcome),
+	))
 }
