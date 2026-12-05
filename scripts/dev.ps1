@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-build')]
+    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-test-integration', 'backend-build', 'backend-migrate-up', 'backend-migrate-down', 'backend-migrate-status')]
     [string]$Task = 'help',
 
     [switch]$ConfirmReset
@@ -41,10 +41,14 @@ try {
             Write-Output "  redis-cli       Open redis-cli shell in the local Redis container"
             Write-Output "  reset           DESTRUCTIVE: delete local containers and volumes (-ConfirmReset)"
             Write-Output "  verify-hygiene  Run repository hygiene and markdown link checks"
-            Write-Output "  backend-fmt     Format Go backend source files with gofmt"
-            Write-Output "  backend-vet     Run go vet across the Go backend"
-            Write-Output "  backend-test    Run Go backend unit tests"
-            Write-Output "  backend-build   Build Go backend API binary into bin/"
+            Write-Output "  backend-fmt              Format Go backend source files with gofmt"
+            Write-Output "  backend-vet              Run go vet across the Go backend"
+            Write-Output "  backend-test             Run Go backend unit tests"
+            Write-Output "  backend-test-integration Run Go PostgreSQL integration tests (needs TEST_DATABASE_URL)"
+            Write-Output "  backend-build            Build Go backend binaries into bin/"
+            Write-Output "  backend-migrate-up       Apply pending PostgreSQL migrations"
+            Write-Output "  backend-migrate-down     Roll back latest PostgreSQL migration"
+            Write-Output "  backend-migrate-status   Print PostgreSQL migration status"
         }
         'env' {
             if (Test-Path '.env') {
@@ -136,12 +140,42 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'go test failed.' }
             } finally { Pop-Location }
         }
+        'backend-test-integration' {
+            Push-Location 'backend'
+            try {
+                & go test -tags=integration -count=1 -v ./tests/integration/...
+                if ($LASTEXITCODE -ne 0) { throw 'integration tests failed.' }
+            } finally { Pop-Location }
+        }
         'backend-build' {
             New-Item -ItemType Directory -Force -Path 'bin' | Out-Null
             Push-Location 'backend'
             try {
                 & go build -o '..\bin\incidentiq-api.exe' ./cmd/api
-                if ($LASTEXITCODE -ne 0) { throw 'go build failed.' }
+                if ($LASTEXITCODE -ne 0) { throw 'go build api failed.' }
+                & go build -o '..\bin\incidentiq-migrate.exe' ./cmd/migrate
+                if ($LASTEXITCODE -ne 0) { throw 'go build migrate failed.' }
+            } finally { Pop-Location }
+        }
+        'backend-migrate-up' {
+            Push-Location 'backend'
+            try {
+                & go run ./cmd/migrate up
+                if ($LASTEXITCODE -ne 0) { throw 'migrate up failed.' }
+            } finally { Pop-Location }
+        }
+        'backend-migrate-down' {
+            Push-Location 'backend'
+            try {
+                & go run ./cmd/migrate down
+                if ($LASTEXITCODE -ne 0) { throw 'migrate down failed.' }
+            } finally { Pop-Location }
+        }
+        'backend-migrate-status' {
+            Push-Location 'backend'
+            try {
+                & go run ./cmd/migrate status
+                if ($LASTEXITCODE -ne 0) { throw 'migrate status failed.' }
             } finally { Pop-Location }
         }
     }

@@ -2,7 +2,7 @@
 
 COMPOSE := docker compose
 
-.PHONY: help env check-env compose-config up up-redis down ps logs psql redis-cli reset verify-hygiene backend-fmt backend-vet backend-test backend-build
+.PHONY: help env check-env compose-config up up-redis down ps logs psql redis-cli reset verify-hygiene backend-fmt backend-vet backend-test backend-test-integration backend-build backend-migrate-up backend-migrate-down backend-migrate-status
 
 help: ## Show available IncidentIQ development tasks
 	@echo "IncidentIQ development tasks:"
@@ -70,6 +70,19 @@ backend-vet: ## Run go vet across the Go backend
 backend-test: ## Run Go backend unit tests
 	@cd backend && go test -v ./...
 
-backend-build: ## Build the Go backend API binary into bin/
+backend-test-integration: ## Run Go PostgreSQL integration tests (requires TEST_DATABASE_URL)
+	@cd backend && go test -tags=integration -count=1 -v ./tests/integration/...
+
+backend-build: ## Build Go backend binaries into bin/
 	@mkdir -p bin
 	@cd backend && go build -o ../bin/incidentiq-api ./cmd/api
+	@cd backend && go build -o ../bin/incidentiq-migrate ./cmd/migrate
+
+backend-migrate-up: ## Apply pending PostgreSQL migrations (requires DATABASE_URL)
+	@cd backend && go run ./cmd/migrate up
+
+backend-migrate-down: ## Roll back the latest PostgreSQL migration (requires DATABASE_URL)
+	@cd backend && go run ./cmd/migrate down
+
+backend-migrate-status: ## Print PostgreSQL migration status (requires DATABASE_URL)
+	@cd backend && go run ./cmd/migrate status
