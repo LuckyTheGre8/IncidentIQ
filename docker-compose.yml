@@ -40,11 +40,105 @@ services:
     networks:
       - incidentiq_net
 
+  # OpenTelemetry Collector (enabled via `--profile observability`).
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.166.0}
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./observability/otel-collector/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8888:8888"
+      - "127.0.0.1:13133:13133"
+    healthcheck:
+      test: ["CMD", "/otelcol-contrib", "--version"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - incidentiq_net
+
+  # Prometheus metrics & alert-rule backend (enabled via `--profile observability`).
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.13.0}
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--storage.tsdb.retention.size=2GB"
+      - "--web.enable-otlp-receiver"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - incidentiq_prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - incidentiq_net
+
+  # Grafana Loki log store with low-cardinality labels & structured metadata (enabled via `--profile observability`).
+  loki:
+    image: ${LOKI_IMAGE:-grafana/loki:3.7.11}
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - ./observability/loki/loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - incidentiq_loki_data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3100/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+    networks:
+      - incidentiq_net
+
+  # Grafana Tempo distributed trace backend (enabled via `--profile observability`).
+  tempo:
+    image: ${TEMPO_IMAGE:-grafana/tempo:3.1.0}
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo/tempo-config.yaml:/etc/tempo.yaml:ro
+      - incidentiq_tempo_data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3200/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+    networks:
+      - incidentiq_net
+
 volumes:
   incidentiq_postgres_data:
     name: incidentiq_postgres_data
   incidentiq_redis_data:
     name: incidentiq_redis_data
+  incidentiq_prometheus_data:
+    name: incidentiq_prometheus_data
+  incidentiq_loki_data:
+    name: incidentiq_loki_data
+  incidentiq_tempo_data:
+    name: incidentiq_tempo_data
 
 networks:
   incidentiq_net:

@@ -2,7 +2,7 @@
 
 COMPOSE := docker compose
 
-.PHONY: help env check-env compose-config up up-redis down ps logs psql redis-cli reset verify-hygiene backend-fmt backend-vet backend-test backend-test-integration backend-build backend-migrate-up backend-migrate-down backend-migrate-status demo-fmt demo-vet demo-test demo-build
+.PHONY: help env check-env compose-config up up-redis up-observability down ps logs psql redis-cli reset verify-hygiene verify-observability backend-fmt backend-vet backend-test backend-test-integration backend-build backend-migrate-up backend-migrate-down backend-migrate-status demo-fmt demo-vet demo-test demo-build
 
 help: ## Show available IncidentIQ development tasks
 	@echo "IncidentIQ development tasks:"
@@ -25,7 +25,7 @@ check-env: ## Verify local prerequisites and .env hygiene
 	@echo "Prerequisites look good (docker and docker compose found)."
 
 compose-config: check-env ## Validate docker-compose.yml configuration
-	@$(COMPOSE) --profile cache config -q
+	@$(COMPOSE) --profile cache --profile observability config -q
 	@echo "docker-compose.yml is valid."
 
 up: check-env env ## Start core local infrastructure (PostgreSQL)
@@ -34,14 +34,17 @@ up: check-env env ## Start core local infrastructure (PostgreSQL)
 up-redis: check-env env ## Start local infrastructure with optional Redis profile
 	@$(COMPOSE) --profile cache up -d --wait
 
+up-observability: check-env env ## Start PostgreSQL and observability stack (OTel Collector, Prometheus, Loki, Tempo)
+	@$(COMPOSE) --profile observability up -d --wait
+
 down: check-env ## Stop local services while preserving persistent volumes
-	@$(COMPOSE) --profile cache down
+	@$(COMPOSE) --profile cache --profile observability down
 
 ps: check-env ## Show status of local Compose services
-	@$(COMPOSE) --profile cache ps
+	@$(COMPOSE) --profile cache --profile observability ps
 
 logs: check-env ## Tail logs from local Compose services
-	@$(COMPOSE) --profile cache logs -f --tail=100
+	@$(COMPOSE) --profile cache --profile observability logs -f --tail=100
 
 psql: check-env ## Open psql shell in the local PostgreSQL container
 	@$(COMPOSE) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
@@ -55,11 +58,14 @@ reset: check-env ## DESTRUCTIVE: stop services and delete local database/cache v
 		echo "Re-run with: make reset CONFIRM_RESET=yes"; \
 		exit 1; \
 	fi
-	@$(COMPOSE) --profile cache down -v --remove-orphans
+	@$(COMPOSE) --profile cache --profile observability down -v --remove-orphans
 	@echo "Local containers and persistent volumes removed."
 
 verify-hygiene: ## Run repository hygiene and markdown link checks
 	@python3 scripts/verify_hygiene.py
+
+verify-observability: ## Validate observability pipeline configs and label rules
+	@python3 scripts/verify_observability.py
 
 backend-fmt: ## Format Go backend source files with gofmt
 	@cd backend && gofmt -w .

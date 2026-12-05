@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-test-integration', 'backend-build', 'backend-migrate-up', 'backend-migrate-down', 'backend-migrate-status', 'demo-fmt', 'demo-vet', 'demo-test', 'demo-build')]
+    [ValidateSet('help', 'env', 'check-env', 'compose-config', 'up', 'up-redis', 'up-observability', 'down', 'ps', 'logs', 'psql', 'redis-cli', 'reset', 'verify-hygiene', 'verify-observability', 'backend-fmt', 'backend-vet', 'backend-test', 'backend-test-integration', 'backend-build', 'backend-migrate-up', 'backend-migrate-down', 'backend-migrate-status', 'demo-fmt', 'demo-vet', 'demo-test', 'demo-build')]
     [string]$Task = 'help',
 
     [switch]$ConfirmReset
@@ -32,15 +32,17 @@ try {
             Write-Output "  env             Create .env from .env.example if .env does not exist"
             Write-Output "  check-env       Verify local prerequisites and .env.example"
             Write-Output "  compose-config  Validate docker-compose.yml configuration"
-            Write-Output "  up              Start core local infrastructure (PostgreSQL)"
-            Write-Output "  up-redis        Start local infrastructure with optional Redis profile"
-            Write-Output "  down            Stop local services while preserving persistent volumes"
+            Write-Output "  up                       Start core local infrastructure (PostgreSQL)"
+            Write-Output "  up-redis                 Start local infrastructure with optional Redis profile"
+            Write-Output "  up-observability         Start PostgreSQL and observability stack (OTel, Prom, Loki, Tempo)"
+            Write-Output "  down                     Stop local services while preserving persistent volumes"
             Write-Output "  ps              Show status of local Compose services"
             Write-Output "  logs            Tail logs from local Compose services"
             Write-Output "  psql            Open psql shell in the local PostgreSQL container"
             Write-Output "  redis-cli       Open redis-cli shell in the local Redis container"
             Write-Output "  reset           DESTRUCTIVE: delete local containers and volumes (-ConfirmReset)"
-            Write-Output "  verify-hygiene  Run repository hygiene and markdown link checks"
+            Write-Output "  verify-hygiene           Run repository hygiene and markdown link checks"
+            Write-Output "  verify-observability     Validate observability pipeline configs and label rules"
             Write-Output "  backend-fmt              Format Go backend source files with gofmt"
             Write-Output "  backend-vet              Run go vet across the Go backend"
             Write-Output "  backend-test             Run Go backend unit tests"
@@ -71,7 +73,7 @@ try {
         }
         'compose-config' {
             Require-DockerCompose
-            & docker compose --profile cache config -q
+            & docker compose --profile cache --profile observability config -q
             if ($LASTEXITCODE -ne 0) { throw 'docker compose config validation failed.' }
             Write-Output 'docker-compose.yml is valid.'
         }
@@ -87,18 +89,24 @@ try {
             & docker compose --profile cache up -d --wait
             if ($LASTEXITCODE -ne 0) { throw 'docker compose --profile cache up failed.' }
         }
+        'up-observability' {
+            & $PSCommandPath -Task check-env
+            & $PSCommandPath -Task env
+            & docker compose --profile observability up -d --wait
+            if ($LASTEXITCODE -ne 0) { throw 'docker compose --profile observability up failed.' }
+        }
         'down' {
             Require-DockerCompose
-            & docker compose --profile cache down
+            & docker compose --profile cache --profile observability down
             if ($LASTEXITCODE -ne 0) { throw 'docker compose down failed.' }
         }
         'ps' {
             Require-DockerCompose
-            & docker compose --profile cache ps
+            & docker compose --profile cache --profile observability ps
         }
         'logs' {
             Require-DockerCompose
-            & docker compose --profile cache logs -f --tail=100
+            & docker compose --profile cache --profile observability logs -f --tail=100
         }
         'psql' {
             Require-DockerCompose
@@ -114,7 +122,7 @@ try {
                 Write-Error "REFUSING RESET: This permanently deletes local PostgreSQL and Redis volumes. Re-run with: .\scripts\dev.ps1 reset -ConfirmReset"
                 exit 1
             }
-            & docker compose --profile cache down -v --remove-orphans
+            & docker compose --profile cache --profile observability down -v --remove-orphans
             if ($LASTEXITCODE -ne 0) { throw 'docker compose down -v failed.' }
             Write-Output 'Local containers and persistent volumes removed.'
         }
@@ -122,6 +130,11 @@ try {
             $pythonCmd = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
             & $pythonCmd scripts/verify_hygiene.py
             if ($LASTEXITCODE -ne 0) { throw 'Hygiene verification failed.' }
+        }
+        'verify-observability' {
+            $pythonCmd = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
+            & $pythonCmd scripts/verify_observability.py
+            if ($LASTEXITCODE -ne 0) { throw 'Observability validation failed.' }
         }
         'backend-fmt' {
             Push-Location 'backend'
