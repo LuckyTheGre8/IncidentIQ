@@ -1,15 +1,12 @@
 .DEFAULT_GOAL := help
 
 COMPOSE := docker compose
+PYTHON := $(shell command -v python3 2>/dev/null || echo python)
 
 .PHONY: help env check-env compose-config up up-redis up-observability down ps logs psql redis-cli reset verify-hygiene verify-observability verify-alerting backend-fmt backend-vet backend-test backend-test-integration backend-build backend-migrate-up backend-migrate-down backend-migrate-status demo-fmt demo-vet demo-test demo-build
 
 help: ## Show available IncidentIQ development tasks
-	@echo "IncidentIQ development tasks:"
-	@echo ""
-	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
-	@echo ""
-	@echo "Windows PowerShell alternative: ./scripts/dev.ps1 help"
+	@$(PYTHON) -c "import re; lines=open('Makefile', encoding='utf-8').read().splitlines(); print('IncidentIQ development tasks:\n'); [print(f'  {m.group(1):<24} {m.group(2)}') for l in lines if (m:=re.match(r'^([a-zA-Z0-9_-]+):.*## (.+)$$', l))]; print('\nWindows PowerShell alternative: ./scripts/dev.ps1 help')"
 
 env: ## Create .env and local Alertmanager webhook token from examples if missing
 	@if [ -f .env ]; then \
