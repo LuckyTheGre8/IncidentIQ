@@ -142,8 +142,14 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, svcRepo, alertsRepo, auditRepo))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncident(incRepo))))
 			mux.Handle("PATCH /api/v1/incidents/{incidentID}", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handlePatchIncident(incWorkflow))))
-			mux.Handle("POST /api/v1/incidents/{incidentID}/acknowledge", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAcknowledgeIncident(incWorkflow))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/acknowledge", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleIncidentTextAction(incWorkflow, "failed to acknowledge incident", (*incidents.WorkflowService).Acknowledge))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/assign", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAssignIncident(incWorkflow))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/investigate", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleIncidentTextAction(incWorkflow, "failed to move incident to investigating", (*incidents.WorkflowService).Investigate))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/resolve", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleIncidentTextAction(incWorkflow, "failed to resolve incident", (*incidents.WorkflowService).Resolve))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/reopen", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleIncidentTextAction(incWorkflow, "failed to reopen incident", (*incidents.WorkflowService).Reopen))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/close", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleIncidentTextAction(incWorkflow, "failed to close incident", (*incidents.WorkflowService).Close))))
+			mux.Handle("GET /api/v1/incidents/{incidentID}/timeline", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentTimeline(incWorkflow))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/timeline", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAddIncidentComment(incWorkflow))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -447,9 +453,13 @@ func handlePatchIncident(wf *incidents.WorkflowService) http.HandlerFunc {
 	}
 }
 
-func handleAcknowledgeIncident(wf *incidents.WorkflowService) http.HandlerFunc {
+type incidentTextActionFn func(wf *incidents.WorkflowService, ctx context.Context, orgID, incidentID, actorUserID uuid.UUID, text, requestID string) (incidents.Incident, error)
+
+func handleIncidentTextAction(wf *incidents.WorkflowService, errMsg string, fn incidentTextActionFn) http.HandlerFunc {
 	type reqBody struct {
+		Reason  string `json:"reason"`
 		Comment string `json:"comment"`
+		Summary string `json:"summary"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		tc, ok := auth.TenantFromContext(r.Context())
@@ -465,12 +475,74 @@ func handleAcknowledgeIncident(wf *incidents.WorkflowService) http.HandlerFunc {
 		if !decodeOptionalJSONBody(w, r, &body) {
 			return
 		}
-		updated, err := wf.Acknowledge(r.Context(), tc.OrganizationID, incID, tc.UserID, body.Comment, logging.RequestIDFromContext(r.Context()))
+		text := body.Reason
+		if strings.TrimSpace(text) == "" {
+			text = body.Comment
+		}
+		if strings.TrimSpace(text) == "" {
+			text = body.Summary
+		}
+		updated, err := fn(wf, r.Context(), tc.OrganizationID, incID, tc.UserID, text, logging.RequestIDFromContext(r.Context()))
 		if err != nil {
-			writeIncidentWorkflowError(w, r, err, "failed to acknowledge incident")
+			writeIncidentWorkflowError(w, r, err, errMsg)
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusOK, updated)
+	}
+}
+
+func handleListIncidentTimeline(wf *incidents.WorkflowService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		items, err := wf.ListTimeline(r.Context(), tc.OrganizationID, incID)
+		if err != nil {
+			writeIncidentWorkflowError(w, r, err, "failed to load incident timeline")
+			return
+		}
+		if items == nil {
+			items = []incidents.TimelineEvent{}
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleAddIncidentComment(wf *incidents.WorkflowService) http.HandlerFunc {
+	type reqBody struct {
+		Comment string `json:"comment"`
+		Summary string `json:"summary"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		comment := body.Comment
+		if strings.TrimSpace(comment) == "" {
+			comment = body.Summary
+		}
+		ev, err := wf.AddComment(r.Context(), tc.OrganizationID, incID, tc.UserID, comment, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			writeIncidentWorkflowError(w, r, err, "failed to add timeline comment")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, ev)
 	}
 }
 
