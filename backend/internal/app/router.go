@@ -18,6 +18,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/health"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/httpserver"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/logging"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/security"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/services"
 	"github.com/google/uuid"
@@ -135,7 +136,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/services", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateService(svcRepo, auditRepo))))
 
 			mux.Handle("GET /api/v1/incidents", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidents(incRepo))))
-			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, auditRepo))))
+			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, svcRepo, alertsRepo, auditRepo))))
+			mux.Handle("GET /api/v1/incidents/{incidentID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncident(incRepo))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -247,11 +249,13 @@ func handleListIncidents(repo *incidents.Repository) http.HandlerFunc {
 	}
 }
 
-func handleCreateIncident(pool *pgxpool.Pool, repo *incidents.Repository, auditRepo *audit.Repository) http.HandlerFunc {
+func handleCreateIncident(pool *pgxpool.Pool, repo *incidents.Repository, svcRepo *services.Repository, alertsRepo *alerts.Repository, auditRepo *audit.Repository) http.HandlerFunc {
 	type reqBody struct {
-		Title       string `json:"title"`
-		Description string `json:"description"`
-		Severity    string `json:"severity"`
+		ServiceID     *string  `json:"service_id"`
+		Title         string   `json:"title"`
+		Description   string   `json:"description"`
+		Severity      string   `json:"severity"`
+		AlertEventIDs []string `json:"alert_event_ids"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		tc, ok := auth.TenantFromContext(r.Context())
@@ -263,20 +267,80 @@ func handleCreateIncident(pool *pgxpool.Pool, repo *incidents.Repository, auditR
 		if !decodeJSONBody(w, r, &body) {
 			return
 		}
-		if strings.TrimSpace(body.Title) == "" || strings.TrimSpace(body.Severity) == "" {
+		title := strings.TrimSpace(body.Title)
+		sev := strings.ToLower(strings.TrimSpace(body.Severity))
+		if title == "" || sev == "" {
 			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "title and severity are required")
 			return
 		}
+		if !incidents.IsValidSeverity(sev) {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid severity")
+			return
+		}
 
+		var serviceID *uuid.UUID
+		if body.ServiceID != nil && strings.TrimSpace(*body.ServiceID) != "" {
+			parsedSvc, err := uuid.Parse(strings.TrimSpace(*body.ServiceID))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			if svcRepo != nil {
+				if _, err := svcRepo.GetServiceByID(r.Context(), tc.OrganizationID, parsedSvc); err != nil {
+					if errors.Is(err, database.ErrNotFound) {
+						httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "service not found in organization")
+						return
+					}
+					httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to verify service ownership")
+					return
+				}
+			}
+			serviceID = &parsedSvc
+		}
+
+		var alertIDs []uuid.UUID
+		for _, rawID := range body.AlertEventIDs {
+			aid, err := uuid.Parse(strings.TrimSpace(rawID))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid alert_event_id")
+				return
+			}
+			if alertsRepo != nil {
+				if _, err := alertsRepo.GetEventByID(r.Context(), tc.OrganizationID, aid); err != nil {
+					if errors.Is(err, database.ErrNotFound) {
+						httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "referenced alert event not found in organization")
+						return
+					}
+					httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to verify alert event")
+					return
+				}
+			}
+			alertIDs = append(alertIDs, aid)
+		}
+
+		requestID := logging.RequestIDFromContext(r.Context())
 		var created incidents.Incident
 		err := database.WithTx(r.Context(), pool, func(tx pgx.Tx) error {
 			var txErr error
 			created, txErr = repo.CreateIncidentTx(r.Context(), tx, tc.OrganizationID, incidents.CreateIncidentParams{
-				Title:       strings.TrimSpace(body.Title),
-				Description: strings.TrimSpace(body.Description),
-				Severity:    strings.TrimSpace(body.Severity),
+				ServiceID:   serviceID,
+				Title:       title,
+				Description: security.RedactText(strings.TrimSpace(body.Description)),
+				Severity:    sev,
 			})
 			if txErr != nil {
+				return txErr
+			}
+			for _, aid := range alertIDs {
+				if txErr = repo.LinkAlertTx(r.Context(), tx, tc.OrganizationID, created.ID, aid); txErr != nil {
+					return txErr
+				}
+			}
+			if _, txErr = repo.AppendTimelineEventTx(r.Context(), tx, tc.OrganizationID, created.ID, &tc.UserID, "user", "incident.created",
+				"Incident opened: "+created.Title, requestID, map[string]any{
+					"severity":      created.Severity,
+					"linked_alerts": len(alertIDs),
+				}); txErr != nil {
 				return txErr
 			}
 			if auditRepo != nil {
@@ -288,6 +352,7 @@ func handleCreateIncident(pool *pgxpool.Pool, repo *incidents.Repository, auditR
 					ResourceType:   "incident",
 					ResourceID:     created.ID.String(),
 					Outcome:        "success",
+					RequestID:      requestID,
 				})
 			}
 			return txErr
@@ -302,6 +367,50 @@ func handleCreateIncident(pool *pgxpool.Pool, repo *incidents.Repository, auditR
 		}
 		httpserver.WriteJSON(w, http.StatusCreated, created)
 	}
+}
+
+func handleGetIncident(repo *incidents.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident repository unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		inc, err := repo.GetIncidentByID(r.Context(), tc.OrganizationID, incID)
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to load incident")
+			return
+		}
+		linkedAlerts, err := repo.ListIncidentAlerts(r.Context(), tc.OrganizationID, inc.ID, 50)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to load incident alerts")
+			return
+		}
+		if linkedAlerts == nil {
+			linkedAlerts = []incidents.IncidentAlertRef{}
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+			"incident": inc,
+			"alerts":   linkedAlerts,
+		})
+	}
+}
+
+func parsePathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {
+	id, err := uuid.Parse(strings.TrimSpace(r.PathValue(name)))
+	if err != nil {
+		httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid "+name)
+		return uuid.Nil, false
+	}
+	return id, true
 }
 
 func handleListAudit(repo *audit.Repository) http.HandlerFunc {

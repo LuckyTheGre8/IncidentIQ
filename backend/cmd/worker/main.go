@@ -10,11 +10,32 @@ import (
 
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/alerts"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/logging"
 )
+
+type alertIncidentBridge struct {
+	grouping *incidents.GroupingService
+}
+
+func (b alertIncidentBridge) HandleProcessedAlertEvent(ctx context.Context, ev alerts.AlertEvent) error {
+	_, err := b.grouping.AssociateAlertSignal(ctx, incidents.AlertSignal{
+		AlertEventID:    ev.ID,
+		OrganizationID:  ev.OrganizationID,
+		ServiceID:       ev.ServiceID,
+		Fingerprint:     ev.Fingerprint,
+		Status:          ev.Status,
+		Severity:        ev.Severity,
+		Title:           ev.Title,
+		Labels:          ev.Labels,
+		Annotations:     ev.Annotations,
+		SourceTimestamp: ev.SourceTimestamp,
+	})
+	return err
+}
 
 func main() {
 	cfg, err := config.Load()
@@ -41,9 +62,11 @@ func main() {
 	defer pool.Close()
 
 	alertsRepo := alerts.NewRepository(pool)
+	incidentsRepo := incidents.NewRepository(pool)
 	jobsRepo := jobs.NewRepository(pool)
 	auditRepo := audit.NewRepository(pool)
-	processor := alerts.NewOutboxProcessor(alertsRepo, jobsRepo, auditRepo, nil, logger)
+	groupingSvc := incidents.NewGroupingService(pool, incidentsRepo, auditRepo, incidents.DefaultGroupingConfig(), logger)
+	processor := alerts.NewOutboxProcessor(alertsRepo, jobsRepo, auditRepo, alertIncidentBridge{grouping: groupingSvc}, logger)
 
 	worker := jobs.NewWorker(jobsRepo, jobs.WorkerConfig{
 		BatchSize:      20,
