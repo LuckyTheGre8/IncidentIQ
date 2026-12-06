@@ -20,30 +20,30 @@ const (
 
 // AlertSource describes a configured alert integration for an organization.
 type AlertSource struct {
-	ID             uuid.UUID
-	OrganizationID uuid.UUID
-	Name           string
-	Kind           string
-	Status         string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID             uuid.UUID `json:"id"`
+	OrganizationID uuid.UUID `json:"organization_id"`
+	Name           string    `json:"name"`
+	Kind           string    `json:"kind"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // AlertEvent represents a persisted, deduplicated alert delivery.
 type AlertEvent struct {
-	ID              uuid.UUID
-	OrganizationID  uuid.UUID
-	AlertSourceID   *uuid.UUID
-	ServiceID       *uuid.UUID
-	Fingerprint     string
-	DedupKey        string
-	Status          string
-	Severity        string
-	Title           string
-	Labels          map[string]string
-	Annotations     map[string]string
-	SourceTimestamp time.Time
-	IngestedAt      time.Time
+	ID              uuid.UUID         `json:"id"`
+	OrganizationID  uuid.UUID         `json:"organization_id"`
+	AlertSourceID   *uuid.UUID        `json:"alert_source_id,omitempty"`
+	ServiceID       *uuid.UUID        `json:"service_id,omitempty"`
+	Fingerprint     string            `json:"fingerprint"`
+	DedupKey        string            `json:"dedup_key"`
+	Status          string            `json:"status"`
+	Severity        string            `json:"severity"`
+	Title           string            `json:"title"`
+	Labels          map[string]string `json:"labels"`
+	Annotations     map[string]string `json:"annotations"`
+	SourceTimestamp time.Time         `json:"source_timestamp"`
+	IngestedAt      time.Time         `json:"ingested_at"`
 }
 
 // RecordEventParams defines inputs for idempotently recording an alert event.
@@ -85,6 +85,27 @@ func (r *Repository) CreateSource(ctx context.Context, orgID uuid.UUID, name, ki
 		return AlertSource{}, database.MapPgError("create alert source", err)
 	}
 	return src, nil
+}
+
+// GetActiveSourceByID returns an active alert source and its stored SHA-256 secret hash.
+func (r *Repository) GetActiveSourceByID(ctx context.Context, sourceID uuid.UUID) (AlertSource, string, error) {
+	var src AlertSource
+	var secretHash string
+	err := r.pool.QueryRow(ctx, `
+		SELECT s.id, s.organization_id, s.name, s.kind, s.status, s.created_at, s.updated_at, s.secret_hash
+		FROM alert_sources s
+		JOIN organizations o ON o.id = s.organization_id
+		WHERE s.id = $1 AND s.status = 'active' AND o.status = 'active'
+	`, sourceID).Scan(
+		&src.ID, &src.OrganizationID, &src.Name, &src.Kind, &src.Status, &src.CreatedAt, &src.UpdatedAt, &secretHash,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return AlertSource{}, "", database.ErrNotFound
+		}
+		return AlertSource{}, "", fmt.Errorf("get active alert source: %w", err)
+	}
+	return src, secretHash, nil
 }
 
 // RecordEventTx idempotently inserts an alert event within tx.

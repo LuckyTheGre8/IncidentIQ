@@ -226,20 +226,30 @@ func TestSecurityAuthzTenantIsolationAndSecretLeakage(t *testing.T) {
 	}
 
 	// 5. Webhook secret handling, burst rate limiting, and zero secret leakage in logs.
-	whBad := doAuthRequest(t, client, http.MethodPost, srv.URL+"/api/v1/webhooks/alertmanager", "wrong-secret", "", map[string]string{"status": "firing"})
+	validWebhookBody := map[string]any{
+		"version": "4",
+		"status":  "firing",
+		"alerts": []map[string]any{{
+			"status":   "firing",
+			"labels":   map[string]string{"alertname": "HighErrorRate", "severity": "critical"},
+			"startsAt": "2026-12-05T17:00:00Z",
+		}},
+	}
+
+	whBad := doAuthRequest(t, client, http.MethodPost, srv.URL+"/api/v1/webhooks/alertmanager", "wrong-secret", orgA.ID.String(), validWebhookBody)
 	_ = whBad.Body.Close()
 	if whBad.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on wrong webhook secret, got %d", whBad.StatusCode)
 	}
 
-	whOK := doAuthRequest(t, client, http.MethodPost, srv.URL+"/api/v1/webhooks/alertmanager", webhookSecret, "", map[string]string{"status": "firing"})
+	whOK := doAuthRequest(t, client, http.MethodPost, srv.URL+"/api/v1/webhooks/alertmanager", webhookSecret, orgA.ID.String(), validWebhookBody)
 	_ = whOK.Body.Close()
 	if whOK.StatusCode != http.StatusAccepted {
 		t.Fatalf("expected 202 on valid webhook secret, got %d", whOK.StatusCode)
 	}
 
 	// Burst=2 already consumed by whBad + whOK; 3rd immediate webhook hits 429.
-	whLimited := doAuthRequest(t, client, http.MethodPost, srv.URL+"/api/v1/webhooks/alertmanager", webhookSecret, "", map[string]string{"status": "firing"})
+	whLimited := doAuthRequest(t, client, http.MethodPost, srv.URL+"/api/v1/webhooks/alertmanager", webhookSecret, orgA.ID.String(), validWebhookBody)
 	_ = whLimited.Body.Close()
 	if whLimited.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 on webhook rate limit exceeded, got %d", whLimited.StatusCode)

@@ -1,12 +1,14 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/alerts"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/auth"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
@@ -17,6 +19,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/httpserver"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/security"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/services"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -40,6 +43,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var orgRepo *organizations.Repository
 	var svcRepo *services.Repository
 	var incRepo *incidents.Repository
+	var alertsRepo *alerts.Repository
 	var auditRepo *audit.Repository
 	var userStore auth.UserStore
 	var auditRecorder auth.AuditRecorder
@@ -48,6 +52,7 @@ func NewHandler(deps Dependencies) http.Handler {
 		orgRepo = organizations.NewRepository(deps.Pool)
 		svcRepo = services.NewRepository(deps.Pool)
 		incRepo = incidents.NewRepository(deps.Pool)
+		alertsRepo = alerts.NewRepository(deps.Pool)
 		auditRepo = audit.NewRepository(deps.Pool)
 		userStore = orgRepo
 		auditRecorder = auditRepo
@@ -75,11 +80,29 @@ func NewHandler(deps Dependencies) http.Handler {
 		)
 	}
 
+	var sourceLookup security.WebhookSourceSecretLookup
+	if alertsRepo != nil {
+		sourceLookup = func(ctx context.Context, rawSourceID string) (string, bool, error) {
+			sourceID, parseErr := uuid.Parse(strings.TrimSpace(rawSourceID))
+			if parseErr != nil {
+				return "", false, parseErr
+			}
+			_, secretHash, err := alertsRepo.GetActiveSourceByID(ctx, sourceID)
+			if err != nil {
+				if errors.Is(err, database.ErrNotFound) {
+					return "", false, nil
+				}
+				return "", false, err
+			}
+			return secretHash, true, nil
+		}
+	}
+
 	webhookChain := func(h http.Handler) http.Handler {
 		return httpserver.Chain(
 			h,
 			webhookLimiter.Middleware,
-			security.WebhookAuthMiddleware(deps.Config.WebhookSharedSecret, deps.Config.WebhookMaxBodyBytes, deps.Config.WebhookReplayWindow, logger),
+			security.WebhookAuthMiddlewareWithSources(deps.Config.WebhookSharedSecret, deps.Config.WebhookMaxBodyBytes, deps.Config.WebhookReplayWindow, logger, sourceLookup),
 		)
 	}
 
@@ -89,11 +112,19 @@ func NewHandler(deps Dependencies) http.Handler {
 		readyHandler = deps.Health.ReadinessHandler()
 	}
 
+	webhookHandler := alerts.NewWebhookHandler(
+		alerts.NewTenantTargetResolver(orgRepo, alertsRepo),
+		acceptedOnlyWebhookIngestor{},
+		logger,
+	)
+
 	router := httpserver.NewRouter(httpserver.RouterOptions{
 		HealthHandler: healthHandler,
 		ReadyHandler:  readyHandler,
 		RegisterRoutes: func(mux *http.ServeMux) {
 			mux.Handle("GET /api/v1/me", authChain(auth.MeHandler(userStore)))
+
+			mux.Handle("GET /api/v1/alerts", orgPerm(auth.PermRead, http.HandlerFunc(handleListAlerts(alertsRepo))))
 
 			mux.Handle("GET /api/v1/services", orgPerm(auth.PermRead, http.HandlerFunc(handleListServices(svcRepo))))
 			mux.Handle("POST /api/v1/services", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateService(svcRepo, auditRepo))))
@@ -103,7 +134,7 @@ func NewHandler(deps Dependencies) http.Handler {
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
-			mux.Handle("POST /api/v1/webhooks/alertmanager", webhookChain(http.HandlerFunc(handleAlertmanagerWebhookBaseline)))
+			mux.Handle("POST /api/v1/webhooks/alertmanager", webhookChain(webhookHandler))
 		},
 	})
 
@@ -287,10 +318,34 @@ func handleListAudit(repo *audit.Repository) http.HandlerFunc {
 	}
 }
 
-func handleAlertmanagerWebhookBaseline(w http.ResponseWriter, _ *http.Request) {
-	httpserver.WriteJSON(w, http.StatusAccepted, map[string]string{
-		"status": "authenticated_pending_cp09_intake",
-	})
+func handleListAlerts(repo *alerts.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "alerts repository unavailable")
+			return
+		}
+		items, err := repo.ListEventsByOrg(r.Context(), tc.OrganizationID, 50, 0)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list alert events")
+			return
+		}
+		if items == nil {
+			items = []alerts.AlertEvent{}
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+// acceptedOnlyWebhookIngestor is replaced by the transactional alerts.IngestionService in Commit 43.
+type acceptedOnlyWebhookIngestor struct{}
+
+func (acceptedOnlyWebhookIngestor) IngestAlertmanagerWebhook(_ context.Context, target alerts.WebhookTarget, payload alerts.AlertmanagerWebhookPayload, _ string) (alerts.WebhookIngestResult, error) {
+	return alerts.WebhookIngestResult{
+		Status:         "accepted",
+		OrganizationID: target.OrganizationID,
+		Accepted:       len(payload.Alerts),
+	}, nil
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {

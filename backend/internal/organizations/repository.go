@@ -13,6 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// ErrAmbiguousOrganization is returned when single-organization resolution finds multiple active organizations.
+var ErrAmbiguousOrganization = errors.New("multiple active organizations exist; explicit organization scope is required")
+
 // Role defines a tenant-scoped RBAC role.
 type Role string
 
@@ -106,6 +109,74 @@ func (r *Repository) GetOrganizationByID(ctx context.Context, orgID uuid.UUID) (
 		return Organization{}, fmt.Errorf("get organization: %w", err)
 	}
 	return org, nil
+}
+
+// GetActiveOrganizationByID returns an active organization by its UUID.
+func (r *Repository) GetActiveOrganizationByID(ctx context.Context, orgID uuid.UUID) (Organization, error) {
+	var org Organization
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, slug, name, status, created_at, updated_at
+		FROM organizations
+		WHERE id = $1 AND status = 'active'
+	`, orgID).Scan(&org.ID, &org.Slug, &org.Name, &org.Status, &org.CreatedAt, &org.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Organization{}, database.ErrNotFound
+		}
+		return Organization{}, fmt.Errorf("get active organization by id: %w", err)
+	}
+	return org, nil
+}
+
+// GetActiveOrganizationBySlug returns an active organization by its slug.
+func (r *Repository) GetActiveOrganizationBySlug(ctx context.Context, slug string) (Organization, error) {
+	var org Organization
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, slug, name, status, created_at, updated_at
+		FROM organizations
+		WHERE slug = $1 AND status = 'active'
+	`, strings.TrimSpace(strings.ToLower(slug))).Scan(&org.ID, &org.Slug, &org.Name, &org.Status, &org.CreatedAt, &org.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Organization{}, database.ErrNotFound
+		}
+		return Organization{}, fmt.Errorf("get active organization by slug: %w", err)
+	}
+	return org, nil
+}
+
+// ResolveSingleActiveOrganization returns the sole active organization or ErrAmbiguousOrganization / database.ErrNotFound.
+func (r *Repository) ResolveSingleActiveOrganization(ctx context.Context) (Organization, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, slug, name, status, created_at, updated_at
+		FROM organizations
+		WHERE status = 'active'
+		ORDER BY created_at ASC
+		LIMIT 2
+	`)
+	if err != nil {
+		return Organization{}, fmt.Errorf("resolve single active organization: %w", err)
+	}
+	defer rows.Close()
+
+	var orgs []Organization
+	for rows.Next() {
+		var org Organization
+		if err := rows.Scan(&org.ID, &org.Slug, &org.Name, &org.Status, &org.CreatedAt, &org.UpdatedAt); err != nil {
+			return Organization{}, fmt.Errorf("scan active organization: %w", err)
+		}
+		orgs = append(orgs, org)
+	}
+	if err := rows.Err(); err != nil {
+		return Organization{}, fmt.Errorf("iterate active organizations: %w", err)
+	}
+	if len(orgs) == 0 {
+		return Organization{}, database.ErrNotFound
+	}
+	if len(orgs) > 1 {
+		return Organization{}, ErrAmbiguousOrganization
+	}
+	return orgs[0], nil
 }
 
 // CreateUser creates a new user record with normalized lowercase email.

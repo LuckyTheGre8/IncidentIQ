@@ -2,6 +2,7 @@ package security_test
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -165,5 +166,50 @@ func TestRateLimiterEnforcesBurstAndReturns429(t *testing.T) {
 	handler.ServeHTTP(recOther, reqOther)
 	if recOther.Code != http.StatusOK {
 		t.Fatalf("expected different client IP to succeed, got %d", recOther.Code)
+	}
+}
+
+func TestWebhookAuthMiddlewareWithSources(t *testing.T) {
+	globalSecret := config.Secret("global-shared-secret-value-12345")
+	sourceSecret := "source-specific-secret-67890"
+	sourceHash := security.HashWebhookSecret(sourceSecret)
+	logger := logging.New("info", "test", io.Discard)
+
+	lookup := func(_ context.Context, sourceID string) (string, bool, error) {
+		if sourceID == "src-active" {
+			return sourceHash, true, nil
+		}
+		return "", false, nil
+	}
+
+	handler := httpserver.Chain(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+		}),
+		security.WebhookAuthMiddlewareWithSources(globalSecret, 4096, 5*time.Minute, logger, lookup),
+	)
+
+	body := []byte(`{"status":"firing"}`)
+
+	// Active source with matching Bearer token -> 202.
+	reqSrc := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/alertmanager", bytes.NewReader(body))
+	reqSrc.Header.Set("Content-Type", "application/json")
+	reqSrc.Header.Set(security.HeaderAlertSourceID, "src-active")
+	reqSrc.Header.Set("Authorization", "Bearer "+sourceSecret)
+	recSrc := httptest.NewRecorder()
+	handler.ServeHTTP(recSrc, reqSrc)
+	if recSrc.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for valid per-source secret, got %d", recSrc.Code)
+	}
+
+	// Unknown or disabled source with per-source secret -> 401.
+	reqDisabled := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/alertmanager", bytes.NewReader(body))
+	reqDisabled.Header.Set("Content-Type", "application/json")
+	reqDisabled.Header.Set(security.HeaderAlertSourceID, "src-disabled")
+	reqDisabled.Header.Set("Authorization", "Bearer "+sourceSecret)
+	recDisabled := httptest.NewRecorder()
+	handler.ServeHTTP(recDisabled, reqDisabled)
+	if recDisabled.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for disabled/missing source secret, got %d", recDisabled.Code)
 	}
 }
