@@ -87,6 +87,7 @@ backend-build: ## Build Go backend binaries into bin/
 	@mkdir -p bin
 	@cd backend && go build -o ../bin/incidentiq-api ./cmd/api
 	@cd backend && go build -o ../bin/incidentiq-migrate ./cmd/migrate
+	@cd backend && go build -o ../bin/incidentiq-worker ./cmd/worker
 
 backend-migrate-up: ## Apply pending PostgreSQL migrations (requires DATABASE_URL)
 	@cd backend && go run ./cmd/migrate up

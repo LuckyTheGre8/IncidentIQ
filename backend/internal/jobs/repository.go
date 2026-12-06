@@ -31,34 +31,34 @@ var ErrLeaseLost = errors.New("job lease not held by worker")
 
 // Job represents a durable background task persisted in PostgreSQL.
 type Job struct {
-	ID             uuid.UUID
-	OrganizationID uuid.UUID
-	JobType        string
-	DedupKey       *string
-	Payload        map[string]any
-	Status         string
-	Attempts       int
-	MaxAttempts    int
-	RunAfter       time.Time
-	LeasedBy       *string
-	LeasedUntil    *time.Time
-	LastError      string
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	CompletedAt    *time.Time
+	ID             uuid.UUID      `json:"id"`
+	OrganizationID uuid.UUID      `json:"organization_id"`
+	JobType        string         `json:"job_type"`
+	DedupKey       *string        `json:"dedup_key,omitempty"`
+	Payload        map[string]any `json:"payload"`
+	Status         string         `json:"status"`
+	Attempts       int            `json:"attempts"`
+	MaxAttempts    int            `json:"max_attempts"`
+	RunAfter       time.Time      `json:"run_after"`
+	LeasedBy       *string        `json:"leased_by,omitempty"`
+	LeasedUntil    *time.Time     `json:"leased_until,omitempty"`
+	LastError      string         `json:"last_error,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+	CompletedAt    *time.Time     `json:"completed_at,omitempty"`
 }
 
 // OutboxEvent represents an event recorded atomically alongside domain mutations.
 type OutboxEvent struct {
-	ID             uuid.UUID
-	OrganizationID uuid.UUID
-	AggregateType  string
-	AggregateID    uuid.UUID
-	EventType      string
-	Payload        map[string]any
-	Status         string
-	CreatedAt      time.Time
-	PublishedAt    *time.Time
+	ID             uuid.UUID      `json:"id"`
+	OrganizationID uuid.UUID      `json:"organization_id"`
+	AggregateType  string         `json:"aggregate_type"`
+	AggregateID    uuid.UUID      `json:"aggregate_id"`
+	EventType      string         `json:"event_type"`
+	Payload        map[string]any `json:"payload"`
+	Status         string         `json:"status"`
+	CreatedAt      time.Time      `json:"created_at"`
+	PublishedAt    *time.Time     `json:"published_at,omitempty"`
 }
 
 // EnqueueParams configures a durable job insertion.
@@ -418,6 +418,100 @@ func (r *Repository) ListOutboxByOrg(ctx context.Context, orgID uuid.UUID, limit
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+// MarkOutboxPublished idempotently transitions an outbox event within orgID to published.
+func (r *Repository) MarkOutboxPublished(ctx context.Context, orgID, outboxID uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE outbox_events
+		SET status = 'published',
+		    published_at = COALESCE(published_at, NOW())
+		WHERE organization_id = $1 AND id = $2 AND status <> 'published'
+	`, orgID, outboxID)
+	if err != nil {
+		return fmt.Errorf("mark outbox published: %w", err)
+	}
+	return nil
+}
+
+// MarkOutboxFailed marks a pending outbox event within orgID as failed after terminal job dead-lettering.
+func (r *Repository) MarkOutboxFailed(ctx context.Context, orgID, outboxID uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE outbox_events
+		SET status = 'failed'
+		WHERE organization_id = $1 AND id = $2 AND status = 'pending'
+	`, orgID, outboxID)
+	if err != nil {
+		return fmt.Errorf("mark outbox failed: %w", err)
+	}
+	return nil
+}
+
+// ListJobsByOrg lists jobs strictly scoped to orgID, optionally filtered by status, with bounded pagination.
+func (r *Repository) ListJobsByOrg(ctx context.Context, orgID uuid.UUID, status string, limit, offset int) ([]Job, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	var rows pgx.Rows
+	var err error
+	if status != "" {
+		rows, err = r.pool.Query(ctx, `
+			SELECT id, organization_id, job_type, dedup_key, payload, status, attempts, max_attempts,
+			       run_after, leased_by, leased_until, last_error, created_at, updated_at, completed_at
+			FROM jobs
+			WHERE organization_id = $1 AND status = $2
+			ORDER BY created_at DESC
+			LIMIT $3 OFFSET $4
+		`, orgID, status, limit, offset)
+	} else {
+		rows, err = r.pool.Query(ctx, `
+			SELECT id, organization_id, job_type, dedup_key, payload, status, attempts, max_attempts,
+			       run_after, leased_by, leased_until, last_error, created_at, updated_at, completed_at
+			FROM jobs
+			WHERE organization_id = $1
+			ORDER BY created_at DESC
+			LIMIT $2 OFFSET $3
+		`, orgID, limit, offset)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list jobs: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Job
+	for rows.Next() {
+		job, scanErr := scanJobRow(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan listed job: %w", scanErr)
+		}
+		out = append(out, job)
+	}
+	return out, rows.Err()
+}
+
+// RequeueDeadLetterJob moves a dead-letter job back to pending for controlled replay.
+func (r *Repository) RequeueDeadLetterJob(ctx context.Context, orgID, jobID uuid.UUID) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE jobs
+		SET status = 'pending',
+		    attempts = 0,
+		    run_after = NOW(),
+		    leased_by = NULL,
+		    leased_until = NULL,
+		    updated_at = NOW()
+		WHERE organization_id = $1 AND id = $2 AND status = 'dead_letter'
+	`, orgID, jobID)
+	if err != nil {
+		return database.MapPgError("requeue dead-letter job", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return database.ErrNotFound
+	}
+	return nil
 }
 
 // ComputeBackoff returns bounded exponential backoff with symmetric jitter for attempt >= 1.

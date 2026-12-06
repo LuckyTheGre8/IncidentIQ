@@ -184,6 +184,8 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'go build api failed.' }
                 & go build -o '..\bin\incidentiq-migrate.exe' ./cmd/migrate
                 if ($LASTEXITCODE -ne 0) { throw 'go build migrate failed.' }
+                & go build -o '..\bin\incidentiq-worker.exe' ./cmd/worker
+                if ($LASTEXITCODE -ne 0) { throw 'go build worker failed.' }
             } finally { Pop-Location }
         }
         'backend-migrate-up' {
