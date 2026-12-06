@@ -51,6 +51,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var userStore auth.UserStore
 	var auditRecorder auth.AuditRecorder
 	var webhookIngestor alerts.WebhookIngestor
+	var incWorkflow *incidents.WorkflowService
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -62,6 +63,7 @@ func NewHandler(deps Dependencies) http.Handler {
 		userStore = orgRepo
 		auditRecorder = auditRepo
 		webhookIngestor = alerts.NewIngestionService(deps.Pool, alertsRepo, svcRepo, jobsRepo, auditRepo, logger)
+		incWorkflow = incidents.NewWorkflowService(deps.Pool, incRepo, svcRepo, orgRepo, auditRepo, logger)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -138,6 +140,7 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("GET /api/v1/incidents", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidents(incRepo))))
 			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, svcRepo, alertsRepo, auditRepo))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncident(incRepo))))
+			mux.Handle("PATCH /api/v1/incidents/{incidentID}", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handlePatchIncident(incWorkflow))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -401,6 +404,60 @@ func handleGetIncident(repo *incidents.Repository) http.HandlerFunc {
 			"incident": inc,
 			"alerts":   linkedAlerts,
 		})
+	}
+}
+
+func handlePatchIncident(wf *incidents.WorkflowService) http.HandlerFunc {
+	type reqBody struct {
+		Title       *string `json:"title"`
+		Description *string `json:"description"`
+		Severity    *string `json:"severity"`
+		Status      *string `json:"status"`
+		Reason      string  `json:"reason"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		updated, err := wf.UpdateDetails(r.Context(), tc.OrganizationID, incID, tc.UserID, incidents.UpdateIncidentParams{
+			Title:       body.Title,
+			Description: body.Description,
+			Severity:    body.Severity,
+			Status:      body.Status,
+			Reason:      body.Reason,
+		}, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			writeIncidentWorkflowError(w, r, err, "failed to update incident")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, updated)
+	}
+}
+
+func writeIncidentWorkflowError(w http.ResponseWriter, r *http.Request, err error, fallbackMsg string) {
+	switch {
+	case errors.Is(err, incidents.ErrInvalidStatus),
+		errors.Is(err, incidents.ErrInvalidSeverity),
+		errors.Is(err, incidents.ErrEmptyReason),
+		errors.Is(err, incidents.ErrInvalidAssignee),
+		errors.Is(err, database.ErrConstraintViolation):
+		httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+	case errors.Is(err, incidents.ErrInvalidTransition):
+		httpserver.WriteError(w, r, http.StatusConflict, "invalid_transition", err.Error())
+	case errors.Is(err, database.ErrNotFound):
+		httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident or referenced resource not found")
+	default:
+		httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, fallbackMsg)
 	}
 }
 
