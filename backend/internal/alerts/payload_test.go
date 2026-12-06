@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,5 +119,109 @@ func TestAuthenticatedWebhookAcceptsSamplePayloadsAndRejectsUnauthorized(t *test
 		if authRec.Code != http.StatusAccepted {
 			t.Fatalf("%s with valid secret expected 202, got %d (%s)", sample, authRec.Code, authRec.Body.String())
 		}
+	}
+}
+
+func TestValidateAlertmanagerPayloadRejectsBoundsAndBadTimestamps(t *testing.T) {
+	baseAlert := func() alerts.AlertmanagerAlert {
+		return alerts.AlertmanagerAlert{
+			Status:   "firing",
+			Labels:   map[string]string{"alertname": "DemoHighHTTPErrorRate", "severity": "critical"},
+			StartsAt: time.Date(2026, 12, 5, 17, 0, 0, 0, time.UTC),
+		}
+	}
+
+	// Empty alerts rejected.
+	if err := alerts.ValidateAlertmanagerPayload(alerts.AlertmanagerWebhookPayload{
+		Version: "4",
+		Status:  "firing",
+	}); err == nil {
+		t.Fatal("expected error for empty alerts list")
+	}
+
+	// Resolved alert where endsAt precedes startsAt rejected.
+	badResolved := baseAlert()
+	badResolved.Status = "resolved"
+	badResolved.EndsAt = badResolved.StartsAt.Add(-time.Minute)
+	if err := alerts.ValidateAlertmanagerPayload(alerts.AlertmanagerWebhookPayload{
+		Version: "4",
+		Status:  "resolved",
+		Alerts:  []alerts.AlertmanagerAlert{badResolved},
+	}); err == nil || !strings.Contains(err.Error(), "endsAt") {
+		t.Fatalf("expected endsAt validation error, got %v", err)
+	}
+
+	// Over 100 alerts rejected.
+	tooMany := make([]alerts.AlertmanagerAlert, 101)
+	for i := range tooMany {
+		tooMany[i] = baseAlert()
+	}
+	if err := alerts.ValidateAlertmanagerPayload(alerts.AlertmanagerWebhookPayload{
+		Version: "4",
+		Status:  "firing",
+		Alerts:  tooMany,
+	}); err == nil {
+		t.Fatal("expected error when alerts exceed 100")
+	}
+
+	// Too many labels rejected.
+	manyLabels := baseAlert()
+	for i := 0; i < 65; i++ {
+		manyLabels.Labels[strings.Repeat("k", 3)+string(rune('a'+i%26))+string(rune('0'+i/26))] = "v"
+	}
+	if err := alerts.ValidateAlertmanagerPayload(alerts.AlertmanagerWebhookPayload{
+		Version: "4",
+		Status:  "firing",
+		Alerts:  []alerts.AlertmanagerAlert{manyLabels},
+	}); err == nil {
+		t.Fatal("expected error when alert labels exceed limit")
+	}
+}
+
+func TestFingerprintCollisionResistanceSeverityAndNormalization(t *testing.T) {
+	ts := time.Date(2026, 12, 5, 17, 5, 0, 0, time.UTC)
+
+	// Length-prefixed canonical encoding avoids newline separator collisions.
+	a1 := alerts.AlertmanagerAlert{
+		Status:   "firing",
+		Labels:   map[string]string{"alertname": "A", "k": "v\nx=y"},
+		StartsAt: ts,
+	}
+	a2 := alerts.AlertmanagerAlert{
+		Status:   "firing",
+		Labels:   map[string]string{"alertname": "A", "k": "v", "x": "y"},
+		StartsAt: ts,
+	}
+	if alerts.DeriveStableFingerprint(a1) == alerts.DeriveStableFingerprint(a2) {
+		t.Fatal("expected distinct fingerprints for distinct label structures")
+	}
+
+	// Secret values in labels/annotations are redacted during normalization.
+	norm := alerts.NormalizeAlert(alerts.AlertmanagerAlert{
+		Status: "firing",
+		Labels: map[string]string{
+			"alertname":                   "DemoHighLatency",
+			"service_name":                "Checkout-API",
+			"deployment_environment_name": "DEMO",
+			"severity":                    "WARN",
+			"api_token":                   "secret-leak-token-value",
+		},
+		Annotations: map[string]string{
+			"summary":     "Latency spike",
+			"description": "Authorization: Bearer super-secret-jwt-value",
+		},
+		StartsAt: ts,
+	})
+	if norm.Severity != "medium" {
+		t.Fatalf("expected severity warning->medium, got %q", norm.Severity)
+	}
+	if norm.ServiceSlug != "checkout-api" || norm.Environment != "demo" {
+		t.Fatalf("unexpected service identity: slug=%q env=%q", norm.ServiceSlug, norm.Environment)
+	}
+	if strings.Contains(norm.Labels["api_token"], "secret-leak-token-value") {
+		t.Fatalf("sensitive label value not redacted: %q", norm.Labels["api_token"])
+	}
+	if strings.Contains(norm.Annotations["description"], "super-secret-jwt-value") {
+		t.Fatalf("sensitive annotation value not redacted: %q", norm.Annotations["description"])
 	}
 }
