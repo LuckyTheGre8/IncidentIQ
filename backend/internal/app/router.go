@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -141,6 +142,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, svcRepo, alertsRepo, auditRepo))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncident(incRepo))))
 			mux.Handle("PATCH /api/v1/incidents/{incidentID}", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handlePatchIncident(incWorkflow))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/acknowledge", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAcknowledgeIncident(incWorkflow))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/assign", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAssignIncident(incWorkflow))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -444,6 +447,87 @@ func handlePatchIncident(wf *incidents.WorkflowService) http.HandlerFunc {
 	}
 }
 
+func handleAcknowledgeIncident(wf *incidents.WorkflowService) http.HandlerFunc {
+	type reqBody struct {
+		Comment string `json:"comment"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		var body reqBody
+		if !decodeOptionalJSONBody(w, r, &body) {
+			return
+		}
+		updated, err := wf.Acknowledge(r.Context(), tc.OrganizationID, incID, tc.UserID, body.Comment, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			writeIncidentWorkflowError(w, r, err, "failed to acknowledge incident")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, updated)
+	}
+}
+
+func handleAssignIncident(wf *incidents.WorkflowService) http.HandlerFunc {
+	type reqBody struct {
+		AssigneeUserID *string `json:"assignee_user_id"`
+		ClearAssignee  bool    `json:"clear_assignee"`
+		ServiceID      *string `json:"service_id"`
+		ClearService   bool    `json:"clear_service"`
+		Reason         string  `json:"reason"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+
+		params := incidents.AssignParams{
+			ClearAssignee: body.ClearAssignee,
+			ClearService:  body.ClearService,
+			Reason:        body.Reason,
+		}
+		if body.AssigneeUserID != nil && strings.TrimSpace(*body.AssigneeUserID) != "" {
+			uid, err := uuid.Parse(strings.TrimSpace(*body.AssigneeUserID))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid assignee_user_id")
+				return
+			}
+			params.AssigneeUserID = &uid
+		}
+		if body.ServiceID != nil && strings.TrimSpace(*body.ServiceID) != "" {
+			sid, err := uuid.Parse(strings.TrimSpace(*body.ServiceID))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			params.ServiceID = &sid
+		}
+
+		updated, err := wf.Assign(r.Context(), tc.OrganizationID, incID, tc.UserID, params, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			writeIncidentWorkflowError(w, r, err, "failed to assign incident")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, updated)
+	}
+}
+
 func writeIncidentWorkflowError(w http.ResponseWriter, r *http.Request, err error, fallbackMsg string) {
 	switch {
 	case errors.Is(err, incidents.ErrInvalidStatus),
@@ -510,13 +594,30 @@ func handleListAlerts(repo *alerts.Repository) http.HandlerFunc {
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			httpserver.WriteError(w, r, http.StatusRequestEntityTooLarge, httpserver.CodePayloadTooLarge, "request body exceeds maximum allowed size")
-			return false
-		}
-		httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid JSON body")
-		return false
+		return writeJSONDecodeError(w, r, err)
 	}
 	return true
+}
+
+func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if r.Body == nil {
+		return true
+	}
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		return writeJSONDecodeError(w, r, err)
+	}
+	return true
+}
+
+func writeJSONDecodeError(w http.ResponseWriter, r *http.Request, err error) bool {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		httpserver.WriteError(w, r, http.StatusRequestEntityTooLarge, httpserver.CodePayloadTooLarge, "request body exceeds maximum allowed size")
+		return false
+	}
+	httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid JSON body")
+	return false
 }
