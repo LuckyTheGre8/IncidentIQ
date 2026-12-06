@@ -18,10 +18,10 @@ import (
 )
 
 func TestRedactionMasksSecrets(t *testing.T) {
-	input := "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def postgres://admin:dbPass123@db:5432/iq password=my-pass sk-1234567890abcdef ghp_abcdef1234567890 AKIAIOSFODNN7EXAMPLE"
+	input := "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def postgres://admin:dbPass123@db:5432/iq password=my-pass secret_key=my-secret-val sk-1234567890abcdef ghp_abcdef1234567890 AKIAIOSFODNN7EXAMPLE"
 	redacted := security.RedactText(input)
 
-	for _, leaked := range []string{"eyJhbGciOiJIUzI1NiJ9.abc.def", "dbPass123", "my-pass", "sk-1234567890abcdef", "ghp_abcdef1234567890", "AKIAIOSFODNN7EXAMPLE"} {
+	for _, leaked := range []string{"eyJhbGciOiJIUzI1NiJ9.abc.def", "dbPass123", "my-pass", "my-secret-val", "sk-1234567890abcdef", "ghp_abcdef1234567890", "AKIAIOSFODNN7EXAMPLE"} {
 		if strings.Contains(redacted, leaked) {
 			t.Fatalf("secret %q leaked after RedactText: %s", leaked, redacted)
 		}
