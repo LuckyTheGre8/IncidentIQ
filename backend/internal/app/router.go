@@ -12,6 +12,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/auth"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/organizations"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
@@ -44,18 +45,22 @@ func NewHandler(deps Dependencies) http.Handler {
 	var svcRepo *services.Repository
 	var incRepo *incidents.Repository
 	var alertsRepo *alerts.Repository
+	var jobsRepo *jobs.Repository
 	var auditRepo *audit.Repository
 	var userStore auth.UserStore
 	var auditRecorder auth.AuditRecorder
+	var webhookIngestor alerts.WebhookIngestor
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
 		svcRepo = services.NewRepository(deps.Pool)
 		incRepo = incidents.NewRepository(deps.Pool)
 		alertsRepo = alerts.NewRepository(deps.Pool)
+		jobsRepo = jobs.NewRepository(deps.Pool)
 		auditRepo = audit.NewRepository(deps.Pool)
 		userStore = orgRepo
 		auditRecorder = auditRepo
+		webhookIngestor = alerts.NewIngestionService(deps.Pool, alertsRepo, svcRepo, jobsRepo, auditRepo, logger)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -114,7 +119,7 @@ func NewHandler(deps Dependencies) http.Handler {
 
 	webhookHandler := alerts.NewWebhookHandler(
 		alerts.NewTenantTargetResolver(orgRepo, alertsRepo),
-		acceptedOnlyWebhookIngestor{},
+		webhookIngestor,
 		logger,
 	)
 
@@ -335,17 +340,6 @@ func handleListAlerts(repo *alerts.Repository) http.HandlerFunc {
 		}
 		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 	}
-}
-
-// acceptedOnlyWebhookIngestor is replaced by the transactional alerts.IngestionService in Commit 43.
-type acceptedOnlyWebhookIngestor struct{}
-
-func (acceptedOnlyWebhookIngestor) IngestAlertmanagerWebhook(_ context.Context, target alerts.WebhookTarget, payload alerts.AlertmanagerWebhookPayload, _ string) (alerts.WebhookIngestResult, error) {
-	return alerts.WebhookIngestResult{
-		Status:         "accepted",
-		OrganizationID: target.OrganizationID,
-		Accepted:       len(payload.Alerts),
-	}, nil
 }
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {

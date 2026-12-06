@@ -165,6 +165,47 @@ func (r *Repository) ListServices(ctx context.Context, orgID uuid.UUID, limit, o
 	return out, nil
 }
 
+// ResolveServiceIDTx looks up a registered service ID strictly within orgID inside an active transaction.
+// Returns (nil, nil) if slug is empty or no matching service is registered.
+func (r *Repository) ResolveServiceIDTx(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, slug, environment string) (*uuid.UUID, error) {
+	normalizedSlug := strings.ToLower(strings.TrimSpace(slug))
+	if normalizedSlug == "" || tx == nil {
+		return nil, nil
+	}
+	normalizedEnv := strings.ToLower(strings.TrimSpace(environment))
+
+	var serviceID uuid.UUID
+	var err error
+	if normalizedEnv != "" {
+		err = tx.QueryRow(ctx, `
+			SELECT id
+			FROM services
+			WHERE organization_id = $1 AND slug = $2 AND environment = $3
+			LIMIT 1
+		`, orgID, normalizedSlug, normalizedEnv).Scan(&serviceID)
+	} else {
+		err = tx.QueryRow(ctx, `
+			SELECT id
+			FROM services
+			WHERE organization_id = $1 AND slug = $2
+			ORDER BY CASE environment
+				WHEN 'production' THEN 0
+				WHEN 'staging' THEN 1
+				WHEN 'demo' THEN 2
+				ELSE 3
+			END, created_at ASC
+			LIMIT 1
+		`, orgID, normalizedSlug).Scan(&serviceID)
+	}
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("resolve service id: %w", err)
+	}
+	return &serviceID, nil
+}
+
 // AddDependency records a directed service dependency edge strictly within orgID.
 func (r *Repository) AddDependency(ctx context.Context, orgID, sourceServiceID, targetServiceID uuid.UUID, env, provenance string) (Dependency, error) {
 	id := uuid.New()

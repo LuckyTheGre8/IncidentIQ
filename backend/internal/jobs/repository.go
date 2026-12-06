@@ -112,13 +112,80 @@ func (r *Repository) AppendOutboxTx(ctx context.Context, tx pgx.Tx, orgID uuid.U
 
 // EnqueueTx inserts a durable job inside the caller's transaction.
 func (r *Repository) EnqueueTx(ctx context.Context, tx pgx.Tx, params EnqueueParams) (Job, error) {
+	payloadJSON, maxAttempts, runAfter, err := prepareJobInsert(params)
+	if err != nil {
+		return Job{}, err
+	}
+
+	row := tx.QueryRow(ctx, `
+		INSERT INTO jobs (id, organization_id, job_type, dedup_key, payload, max_attempts, run_after)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING id, organization_id, job_type, dedup_key, payload, status, attempts, max_attempts,
+		          run_after, leased_by, leased_until, last_error, created_at, updated_at, completed_at
+	`, uuid.New(), params.OrganizationID, params.JobType, params.DedupKey, payloadJSON, maxAttempts, runAfter)
+	job, err := scanJobRow(row)
+	if err != nil {
+		return Job{}, database.MapPgError("enqueue job", err)
+	}
+	return job, nil
+}
+
+// EnqueueIdempotentTx inserts a durable job inside tx, returning the existing active
+// job (created=false) when (organization_id, job_type, dedup_key) already has a pending
+// or leased job.
+func (r *Repository) EnqueueIdempotentTx(ctx context.Context, tx pgx.Tx, params EnqueueParams) (Job, bool, error) {
+	if params.DedupKey == nil || *params.DedupKey == "" {
+		job, err := r.EnqueueTx(ctx, tx, params)
+		if err != nil {
+			return Job{}, false, err
+		}
+		return job, true, nil
+	}
+
+	payloadJSON, maxAttempts, runAfter, err := prepareJobInsert(params)
+	if err != nil {
+		return Job{}, false, err
+	}
+
+	row := tx.QueryRow(ctx, `
+		INSERT INTO jobs (id, organization_id, job_type, dedup_key, payload, max_attempts, run_after)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (organization_id, job_type, dedup_key)
+		WHERE dedup_key IS NOT NULL AND status IN ('pending', 'leased')
+		DO NOTHING
+		RETURNING id, organization_id, job_type, dedup_key, payload, status, attempts, max_attempts,
+		          run_after, leased_by, leased_until, last_error, created_at, updated_at, completed_at
+	`, uuid.New(), params.OrganizationID, params.JobType, params.DedupKey, payloadJSON, maxAttempts, runAfter)
+	job, err := scanJobRow(row)
+	if err == nil {
+		return job, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return Job{}, false, database.MapPgError("enqueue idempotent job", err)
+	}
+
+	existingRow := tx.QueryRow(ctx, `
+		SELECT id, organization_id, job_type, dedup_key, payload, status, attempts, max_attempts,
+		       run_after, leased_by, leased_until, last_error, created_at, updated_at, completed_at
+		FROM jobs
+		WHERE organization_id = $1 AND job_type = $2 AND dedup_key = $3 AND status IN ('pending', 'leased')
+		LIMIT 1
+	`, params.OrganizationID, params.JobType, *params.DedupKey)
+	existing, err := scanJobRow(existingRow)
+	if err != nil {
+		return Job{}, false, fmt.Errorf("fetch deduplicated active job: %w", err)
+	}
+	return existing, false, nil
+}
+
+func prepareJobInsert(params EnqueueParams) ([]byte, int, time.Time, error) {
 	payload := params.Payload
 	if payload == nil {
 		payload = map[string]any{}
 	}
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
-		return Job{}, fmt.Errorf("marshal job payload: %w", err)
+		return nil, 0, time.Time{}, fmt.Errorf("marshal job payload: %w", err)
 	}
 
 	maxAttempts := params.MaxAttempts
@@ -129,22 +196,18 @@ func (r *Repository) EnqueueTx(ctx context.Context, tx pgx.Tx, params EnqueuePar
 	if runAfter.IsZero() {
 		runAfter = time.Now().UTC()
 	}
+	return payloadJSON, maxAttempts, runAfter, nil
+}
 
-	id := uuid.New()
+func scanJobRow(row pgx.Row) (Job, error) {
 	var job Job
 	var rawPayload []byte
-	err = tx.QueryRow(ctx, `
-		INSERT INTO jobs (id, organization_id, job_type, dedup_key, payload, max_attempts, run_after)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id, organization_id, job_type, dedup_key, payload, status, attempts, max_attempts,
-		          run_after, leased_by, leased_until, last_error, created_at, updated_at, completed_at
-	`, id, params.OrganizationID, params.JobType, params.DedupKey, payloadJSON, maxAttempts, runAfter).Scan(
+	if err := row.Scan(
 		&job.ID, &job.OrganizationID, &job.JobType, &job.DedupKey, &rawPayload, &job.Status,
 		&job.Attempts, &job.MaxAttempts, &job.RunAfter, &job.LeasedBy, &job.LeasedUntil,
 		&job.LastError, &job.CreatedAt, &job.UpdatedAt, &job.CompletedAt,
-	)
-	if err != nil {
-		return Job{}, database.MapPgError("enqueue job", err)
+	); err != nil {
+		return Job{}, err
 	}
 	if err := json.Unmarshal(rawPayload, &job.Payload); err != nil {
 		return Job{}, fmt.Errorf("unmarshal job payload: %w", err)
