@@ -10,7 +10,7 @@ const RedactedPlaceholder = "[REDACTED]"
 var (
 	bearerPattern   = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._\-~+/=]+`)
 	urlCredPattern  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.\-]*://[^:\s/@]+:)([^@\s/]+)(@)`)
-	kvSecretPattern = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|authorization)[a-z0-9_.-]*)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;]+)`)
+	kvSecretPattern = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|authorization|bearer)[a-z0-9_.-]*)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;]+)`)
 	tokenPrefixRe   = regexp.MustCompile(`\b(sk-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16})\b`)
 )
 
