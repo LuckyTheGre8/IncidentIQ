@@ -137,6 +137,9 @@ func NewHandler(deps Dependencies) http.Handler {
 
 			mux.Handle("GET /api/v1/services", orgPerm(auth.PermRead, http.HandlerFunc(handleListServices(svcRepo))))
 			mux.Handle("POST /api/v1/services", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateService(svcRepo, auditRepo))))
+			mux.Handle("GET /api/v1/services/{serviceID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetService(svcRepo))))
+			mux.Handle("PATCH /api/v1/services/{serviceID}", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handlePatchService(svcRepo, auditRepo))))
+			mux.Handle("POST /api/v1/services/{serviceID}/dependencies", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleAddServiceDependency(svcRepo, auditRepo))))
 
 			mux.Handle("GET /api/v1/incidents", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidents(incRepo))))
 			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, svcRepo, alertsRepo, auditRepo))))
@@ -174,8 +177,13 @@ func handleListServices(repo *services.Repository) http.HandlerFunc {
 			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "service repository unavailable")
 			return
 		}
-		items, err := repo.ListServices(r.Context(), tc.OrganizationID, 50, 0)
+		env := strings.TrimSpace(r.URL.Query().Get("environment"))
+		items, err := repo.ListServicesByEnvironment(r.Context(), tc.OrganizationID, env, 50, 0)
 		if err != nil {
+			if errors.Is(err, services.ErrInvalidEnvironment) {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+				return
+			}
 			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list services")
 			return
 		}
@@ -220,7 +228,9 @@ func handleCreateService(repo *services.Repository, auditRepo *audit.Repository)
 				httpserver.WriteError(w, r, http.StatusConflict, "conflict", "service already exists in environment")
 				return
 			}
-			if errors.Is(err, database.ErrConstraintViolation) {
+			if errors.Is(err, services.ErrInvalidEnvironment) ||
+				errors.Is(err, services.ErrInvalidTier) ||
+				errors.Is(err, database.ErrConstraintViolation) {
 				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service attributes")
 				return
 			}
@@ -236,9 +246,180 @@ func handleCreateService(repo *services.Repository, auditRepo *audit.Repository)
 				ResourceType:   "service",
 				ResourceID:     svc.ID.String(),
 				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
 			})
 		}
 		httpserver.WriteJSON(w, http.StatusCreated, svc)
+	}
+}
+
+func handleGetService(repo *services.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "service repository unavailable")
+			return
+		}
+		svcID, ok := parsePathUUID(w, r, "serviceID")
+		if !ok {
+			return
+		}
+		svc, err := repo.GetServiceByID(r.Context(), tc.OrganizationID, svcID)
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "service not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to load service")
+			return
+		}
+		upstream, downstream, err := repo.ListServiceDependencies(r.Context(), tc.OrganizationID, svcID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to load service dependencies")
+			return
+		}
+		if upstream == nil {
+			upstream = []services.Dependency{}
+		}
+		if downstream == nil {
+			downstream = []services.Dependency{}
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+			"service":                 svc,
+			"upstream_dependencies":   upstream,
+			"downstream_dependencies": downstream,
+		})
+	}
+}
+
+func handlePatchService(repo *services.Repository, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		Name       *string           `json:"name"`
+		Tier       *string           `json:"tier"`
+		OwnerTeam  *string           `json:"owner_team"`
+		RunbookURL *string           `json:"runbook_url"`
+		Tags       map[string]string `json:"tags"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "service repository unavailable")
+			return
+		}
+		svcID, ok := parsePathUUID(w, r, "serviceID")
+		if !ok {
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		updated, err := repo.UpdateService(r.Context(), tc.OrganizationID, svcID, services.UpdateServiceParams{
+			Name:       body.Name,
+			Tier:       body.Tier,
+			OwnerTeam:  body.OwnerTeam,
+			RunbookURL: body.RunbookURL,
+			Tags:       body.Tags,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "service not found")
+			case errors.Is(err, services.ErrInvalidTier), errors.Is(err, database.ErrConstraintViolation):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to update service")
+			}
+			return
+		}
+		if auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "service.updated",
+				ResourceType:   "service",
+				ResourceID:     updated.ID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+				Metadata: map[string]any{
+					"tier":       updated.Tier,
+					"owner_team": updated.OwnerTeam,
+				},
+			})
+		}
+		httpserver.WriteJSON(w, http.StatusOK, updated)
+	}
+}
+
+func handleAddServiceDependency(repo *services.Repository, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		TargetServiceID string `json:"target_service_id"`
+		Environment     string `json:"environment"`
+		Provenance      string `json:"provenance"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "service repository unavailable")
+			return
+		}
+		sourceID, ok := parsePathUUID(w, r, "serviceID")
+		if !ok {
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		targetID, err := uuid.Parse(strings.TrimSpace(body.TargetServiceID))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid target_service_id")
+			return
+		}
+		prov := strings.TrimSpace(body.Provenance)
+		if prov == "" {
+			prov = services.ProvenanceDeclared
+		}
+		dep, created, err := repo.AddDependencyIdempotent(r.Context(), tc.OrganizationID, sourceID, targetID, body.Environment, prov)
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "source or target service not found")
+			case errors.Is(err, services.ErrInvalidEnvironment),
+				errors.Is(err, services.ErrInvalidProvenance),
+				errors.Is(err, services.ErrSelfDependency),
+				errors.Is(err, services.ErrEnvironmentMismatch),
+				errors.Is(err, database.ErrConstraintViolation):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to record service dependency")
+			}
+			return
+		}
+		if created && auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "service.dependency_added",
+				ResourceType:   "service_dependency",
+				ResourceID:     dep.ID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+				Metadata: map[string]any{
+					"source_service_id": dep.SourceServiceID.String(),
+					"target_service_id": dep.TargetServiceID.String(),
+					"environment":       dep.Environment,
+					"provenance":        dep.Provenance,
+				},
+			})
+		}
+		status := http.StatusOK
+		if created {
+			status = http.StatusCreated
+		}
+		httpserver.WriteJSON(w, status, dep)
 	}
 }
 
