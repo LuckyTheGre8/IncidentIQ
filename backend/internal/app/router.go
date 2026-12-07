@@ -16,6 +16,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/auth"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/correlation"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/deployments"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/evidence"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/organizations"
@@ -61,6 +62,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var depRepo *deployments.Repository
 	var topoBuilder *topology.Builder
 	var correlator *correlation.Correlator
+	var evidenceSvc *evidence.Service
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -76,6 +78,17 @@ func NewHandler(deps Dependencies) http.Handler {
 		depRepo = deployments.NewRepository(deps.Pool, svcRepo)
 		topoBuilder = topology.NewBuilder(svcRepo)
 		correlator = correlation.NewCorrelator(deps.Pool, incRepo, svcRepo, topoBuilder, correlation.NewDeploymentLookup(depRepo), logger)
+		evidenceSvc = evidence.NewService(deps.Pool, incRepo, svcRepo, auditRepo, evidence.Config{
+			PrometheusURL: deps.Config.PrometheusURL,
+			LokiURL:       deps.Config.LokiURL,
+			TempoURL:      deps.Config.TempoURL,
+			GrafanaURL:    deps.Config.GrafanaURL,
+			Bounds: evidence.QueryBounds{
+				Timeout:    deps.Config.EvidenceQueryTimeout,
+				MaxRange:   deps.Config.EvidenceMaxTimeRange,
+				MaxResults: deps.Config.EvidenceMaxResults,
+			},
+		}, logger)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -168,6 +181,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/incidents/{incidentID}/close", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleIncidentTextAction(incWorkflow, "failed to close incident", (*incidents.WorkflowService).Close))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}/timeline", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentTimeline(incWorkflow))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/timeline", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAddIncidentComment(incWorkflow))))
+			mux.Handle("GET /api/v1/incidents/{incidentID}/evidence", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncidentEvidence(evidenceSvc))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/evidence", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCollectIncidentEvidence(evidenceSvc))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -1020,6 +1035,154 @@ func parsePathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UU
 		return uuid.Nil, false
 	}
 	return id, true
+}
+
+func handleGetIncidentEvidence(svc *evidence.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "evidence service unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+
+		q := r.URL.Query()
+		shouldCollect := strings.EqualFold(strings.TrimSpace(q.Get("refresh")), "true") ||
+			strings.TrimSpace(q.Get("start")) != "" ||
+			strings.TrimSpace(q.Get("end")) != "" ||
+			strings.TrimSpace(q.Get("service_id")) != "" ||
+			strings.TrimSpace(q.Get("trace_id")) != ""
+
+		if !shouldCollect {
+			items, err := svc.ListIncidentEvidence(r.Context(), tc.OrganizationID, incID)
+			if err != nil {
+				writeEvidenceError(w, r, err, "failed to list incident evidence")
+				return
+			}
+			if items == nil {
+				items = []evidence.EvidenceItem{}
+			}
+			httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+				"incident_id": incID,
+				"items":       items,
+			})
+			return
+		}
+
+		var req evidence.CollectRequest
+		if rawSvcID := strings.TrimSpace(q.Get("service_id")); rawSvcID != "" {
+			parsed, err := uuid.Parse(rawSvcID)
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			req.ServiceID = &parsed
+		}
+		if rawStart := strings.TrimSpace(q.Get("start")); rawStart != "" {
+			t, err := time.Parse(time.RFC3339, rawStart)
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid start timestamp (must be RFC3339)")
+				return
+			}
+			req.Start = t
+		}
+		if rawEnd := strings.TrimSpace(q.Get("end")); rawEnd != "" {
+			t, err := time.Parse(time.RFC3339, rawEnd)
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid end timestamp (must be RFC3339)")
+				return
+			}
+			req.End = t
+		}
+		req.TraceID = strings.TrimSpace(q.Get("trace_id"))
+		req.LogSeverity = strings.TrimSpace(q.Get("severity"))
+		if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+			parsedLim, err := strconv.Atoi(rawLimit)
+			if err != nil || parsedLim < 1 {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "limit must be a positive integer")
+				return
+			}
+			req.Limit = parsedLim
+		}
+
+		res, err := svc.CollectIncidentEvidence(r.Context(), tc.OrganizationID, incID, tc.UserID, req, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			writeEvidenceError(w, r, err, "failed to collect incident evidence")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleCollectIncidentEvidence(svc *evidence.Service) http.HandlerFunc {
+	type reqBody struct {
+		ServiceID       *string    `json:"service_id"`
+		Start           *time.Time `json:"start"`
+		End             *time.Time `json:"end"`
+		MetricTemplates []string   `json:"metric_templates"`
+		TraceID         string     `json:"trace_id"`
+		LogSeverity     string     `json:"log_severity"`
+		Limit           int        `json:"limit"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "evidence service unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		var body reqBody
+		if !decodeOptionalJSONBody(w, r, &body) {
+			return
+		}
+
+		var req evidence.CollectRequest
+		if body.ServiceID != nil && strings.TrimSpace(*body.ServiceID) != "" {
+			parsed, err := uuid.Parse(strings.TrimSpace(*body.ServiceID))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			req.ServiceID = &parsed
+		}
+		if body.Start != nil {
+			req.Start = *body.Start
+		}
+		if body.End != nil {
+			req.End = *body.End
+		}
+		req.MetricTemplates = body.MetricTemplates
+		req.TraceID = body.TraceID
+		req.LogSeverity = body.LogSeverity
+		req.Limit = body.Limit
+
+		res, err := svc.CollectIncidentEvidence(r.Context(), tc.OrganizationID, incID, tc.UserID, req, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			writeEvidenceError(w, r, err, "failed to collect incident evidence")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, res)
+	}
+}
+
+func writeEvidenceError(w http.ResponseWriter, r *http.Request, err error, fallbackMsg string) {
+	switch {
+	case errors.Is(err, evidence.ErrInvalidScope),
+		errors.Is(err, evidence.ErrInvalidWindow),
+		errors.Is(err, evidence.ErrUnsupportedTemplate),
+		errors.Is(err, database.ErrConstraintViolation):
+		httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+	case errors.Is(err, database.ErrNotFound):
+		httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident or service not found")
+	default:
+		httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, fallbackMsg)
+	}
 }
 
 func handleListAudit(repo *audit.Repository) http.HandlerFunc {
