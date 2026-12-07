@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/alerts"
@@ -22,6 +23,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/logging"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/security"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/services"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/topology"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,6 +55,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var auditRecorder auth.AuditRecorder
 	var webhookIngestor alerts.WebhookIngestor
 	var incWorkflow *incidents.WorkflowService
+	var topoBuilder *topology.Builder
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -65,6 +68,7 @@ func NewHandler(deps Dependencies) http.Handler {
 		auditRecorder = auditRepo
 		webhookIngestor = alerts.NewIngestionService(deps.Pool, alertsRepo, svcRepo, jobsRepo, auditRepo, logger)
 		incWorkflow = incidents.NewWorkflowService(deps.Pool, incRepo, svcRepo, orgRepo, auditRepo, logger)
+		topoBuilder = topology.NewBuilder(svcRepo)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -140,6 +144,7 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("GET /api/v1/services/{serviceID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetService(svcRepo))))
 			mux.Handle("PATCH /api/v1/services/{serviceID}", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handlePatchService(svcRepo, auditRepo))))
 			mux.Handle("POST /api/v1/services/{serviceID}/dependencies", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleAddServiceDependency(svcRepo, auditRepo))))
+			mux.Handle("GET /api/v1/topology", orgPerm(auth.PermRead, http.HandlerFunc(handleGetTopology(topoBuilder))))
 
 			mux.Handle("GET /api/v1/incidents", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidents(incRepo))))
 			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, svcRepo, alertsRepo, auditRepo))))
@@ -420,6 +425,62 @@ func handleAddServiceDependency(repo *services.Repository, auditRepo *audit.Repo
 			status = http.StatusCreated
 		}
 		httpserver.WriteJSON(w, status, dep)
+	}
+}
+
+func handleGetTopology(builder *topology.Builder) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || builder == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "topology builder unavailable")
+			return
+		}
+		env := strings.TrimSpace(r.URL.Query().Get("environment"))
+		rawServiceID := strings.TrimSpace(r.URL.Query().Get("service_id"))
+		if rawServiceID != "" {
+			serviceID, err := uuid.Parse(rawServiceID)
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			depth := 2
+			if rawDepth := strings.TrimSpace(r.URL.Query().Get("depth")); rawDepth != "" {
+				parsedDepth, convErr := strconv.Atoi(rawDepth)
+				if convErr != nil || parsedDepth < 1 || parsedDepth > 3 {
+					httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "depth must be between 1 and 3")
+					return
+				}
+				depth = parsedDepth
+			}
+			graph, hood, err := builder.GetNeighborhood(r.Context(), tc.OrganizationID, serviceID, env, depth)
+			if err != nil {
+				switch {
+				case errors.Is(err, services.ErrInvalidEnvironment):
+					httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+				case errors.Is(err, topology.ErrServiceNotInGraph):
+					httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "service not found in topology scope")
+				default:
+					httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to compute topology neighborhood")
+				}
+				return
+			}
+			httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+				"graph":        graph,
+				"neighborhood": hood,
+			})
+			return
+		}
+
+		graph, err := builder.BuildGraph(r.Context(), tc.OrganizationID, env)
+		if err != nil {
+			if errors.Is(err, services.ErrInvalidEnvironment) {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to build service topology")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"graph": graph})
 	}
 }
 
