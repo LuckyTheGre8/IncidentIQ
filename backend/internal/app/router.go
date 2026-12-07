@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/ai"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/alerts"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/auth"
@@ -63,6 +64,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var topoBuilder *topology.Builder
 	var correlator *correlation.Correlator
 	var evidenceSvc *evidence.Service
+	var aiSvc *ai.InvestigationService
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -89,6 +91,9 @@ func NewHandler(deps Dependencies) http.Handler {
 				MaxResults: deps.Config.EvidenceMaxResults,
 			},
 		}, logger)
+		aiClient := ai.NewClient(deps.Config.AIEngineURL, deps.Config.AIRequestTimeout)
+		aiBuilder := ai.NewPackageBuilder(incRepo, svcRepo, correlator, depRepo, evidenceSvc)
+		aiSvc = ai.NewInvestigationService(deps.Pool, aiBuilder, aiClient, incRepo, auditRepo, logger)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -183,6 +188,9 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/incidents/{incidentID}/timeline", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAddIncidentComment(incWorkflow))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}/evidence", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncidentEvidence(evidenceSvc))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/evidence", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCollectIncidentEvidence(evidenceSvc))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/investigations", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleRunIncidentInvestigation(aiSvc))))
+			mux.Handle("GET /api/v1/incidents/{incidentID}/investigations", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentInvestigations(aiSvc))))
+			mux.Handle("GET /api/v1/incidents/{incidentID}/investigations/{investigationID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncidentInvestigation(aiSvc))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -1251,4 +1259,114 @@ func writeJSONDecodeError(w http.ResponseWriter, r *http.Request, err error) boo
 	}
 	httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid JSON body")
 	return false
+}
+
+func handleRunIncidentInvestigation(svc *ai.InvestigationService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "ai investigation service unavailable")
+			return
+		}
+		incID, err := uuid.Parse(r.PathValue("incidentID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incident_id")
+			return
+		}
+
+		inv, err := svc.RunInvestigation(r.Context(), tc.OrganizationID, incID, tc.UserID, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to run ai investigation")
+			return
+		}
+
+		switch inv.Status {
+		case ai.StatusUnavailable:
+			httpserver.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error": map[string]any{
+					"code":       httpserver.CodeServiceUnavailable,
+					"message":    "ai provider unavailable; incident preserved and attempt recorded",
+					"request_id": logging.RequestIDFromContext(r.Context()),
+				},
+				"investigation": inv,
+			})
+			return
+		case ai.StatusFailed:
+			httpserver.WriteJSON(w, http.StatusBadGateway, map[string]any{
+				"error": map[string]any{
+					"code":       "bad_gateway",
+					"message":    "ai provider returned invalid output; incident preserved and attempt recorded",
+					"request_id": logging.RequestIDFromContext(r.Context()),
+				},
+				"investigation": inv,
+			})
+			return
+		default:
+			httpserver.WriteJSON(w, http.StatusCreated, inv)
+		}
+	}
+}
+
+func handleListIncidentInvestigations(svc *ai.InvestigationService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "ai investigation service unavailable")
+			return
+		}
+		incID, err := uuid.Parse(r.PathValue("incidentID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incident_id")
+			return
+		}
+
+		items, err := svc.ListInvestigations(r.Context(), tc.OrganizationID, incID)
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list ai investigations")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+			"incident_id": incID,
+			"items":       items,
+		})
+	}
+}
+
+func handleGetIncidentInvestigation(svc *ai.InvestigationService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "ai investigation service unavailable")
+			return
+		}
+		incID, err := uuid.Parse(r.PathValue("incidentID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incident_id")
+			return
+		}
+		invID, err := uuid.Parse(r.PathValue("investigationID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid investigation_id")
+			return
+		}
+
+		inv, err := svc.GetInvestigation(r.Context(), tc.OrganizationID, incID, invID)
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "investigation not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to get ai investigation")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, inv)
+	}
 }

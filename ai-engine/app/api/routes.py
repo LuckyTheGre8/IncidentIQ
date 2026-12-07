@@ -5,12 +5,12 @@ from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import ValidationError
 
 from app.config import AISettings
-from app.schemas.contracts import (
-    EvidencePackage,
-    Hypothesis,
-    InvestigationReport,
-    SCHEMA_VERSION,
+from app.providers.base import (
+    InvalidModelOutputError,
+    ProviderTimeoutError,
+    ProviderUnavailableError,
 )
+from app.schemas.contracts import EvidencePackage, InvestigationReport, SCHEMA_VERSION
 
 
 def create_router(settings: AISettings, analyzer=None) -> APIRouter:
@@ -46,33 +46,28 @@ def create_router(settings: AISettings, analyzer=None) -> APIRouter:
                 detail=f"Invalid evidence package: {exc}",
             ) from exc
 
-        if analyzer is not None:
-            return await analyzer.investigate(package)
+        if analyzer is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Investigation analyzer is not initialized",
+            )
 
-        # Baseline contract response until provider abstraction is wired in Commit 62+.
-        evidence_ids = [item.evidence_id for item in package.evidence_items[:5]]
-        return InvestigationReport(
-            schema_version="v1",
-            advisory_only=True,
-            provider=settings.provider,
-            model=settings.llm_model,
-            prompt_version="v1",
-            summary=f"Contract validated for incident #{package.incident_number}: {package.title}",
-            hypotheses=[
-                Hypothesis(
-                    rank=1,
-                    title="Evidence package received; provider analysis pending",
-                    explanation="Baseline contract endpoint validated bounded incident evidence.",
-                    confidence_band="low",
-                    supporting_evidence_ids=evidence_ids,
-                )
-            ],
-            confidence_band="low",
-            uncertainty_explanation="Baseline schema validation only; model provider not yet attached.",
-            recommended_verification_steps=["Verify service metrics and recent deployments manually."],
-            human_remediation_suggestions=["Human approval required before any operational change."],
-            missing_evidence=[],
-            limitations=["Advisory-only output; provider analysis not attached in bootstrap commit."],
-        )
+        try:
+            return await analyzer.investigate(package)
+        except ProviderTimeoutError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=str(exc),
+            ) from exc
+        except ProviderUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
+        except InvalidModelOutputError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from exc
 
     return router
