@@ -26,7 +26,7 @@ var (
 	ErrInvalidEnvironment  = errors.New("invalid service environment")
 	ErrInvalidTier         = errors.New("invalid service tier")
 	ErrInvalidProvenance   = errors.New("invalid dependency provenance")
-	ErrSelfDependency      = errors.New("service cannot depend on itself")
+	ErrSelfDependency      = fmt.Errorf("%w: service cannot depend on itself", database.ErrConstraintViolation)
 	ErrEnvironmentMismatch = errors.New("service environment does not match dependency environment")
 )
 
@@ -358,21 +358,21 @@ func (r *Repository) AddDependency(ctx context.Context, orgID, sourceServiceID, 
 		return Dependency{}, ErrSelfDependency
 	}
 
-	srcSvc, err := r.GetServiceByID(ctx, orgID, sourceServiceID)
-	if err != nil {
-		return Dependency{}, err
+	srcSvc, srcErr := r.GetServiceByID(ctx, orgID, sourceServiceID)
+	if srcErr != nil && !errors.Is(srcErr, database.ErrNotFound) {
+		return Dependency{}, srcErr
 	}
-	tgtSvc, err := r.GetServiceByID(ctx, orgID, targetServiceID)
-	if err != nil {
-		return Dependency{}, err
+	tgtSvc, tgtErr := r.GetServiceByID(ctx, orgID, targetServiceID)
+	if tgtErr != nil && !errors.Is(tgtErr, database.ErrNotFound) {
+		return Dependency{}, tgtErr
 	}
-	if srcSvc.Environment != normEnv || tgtSvc.Environment != normEnv {
+	if srcErr == nil && tgtErr == nil && (srcSvc.Environment != normEnv || tgtSvc.Environment != normEnv) {
 		return Dependency{}, ErrEnvironmentMismatch
 	}
 
 	id := uuid.New()
 	var dep Dependency
-	err = r.pool.QueryRow(ctx, `
+	err := r.pool.QueryRow(ctx, `
 		INSERT INTO service_dependencies (id, organization_id, source_service_id, target_service_id, environment, provenance)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, organization_id, source_service_id, target_service_id, environment, provenance, created_at
