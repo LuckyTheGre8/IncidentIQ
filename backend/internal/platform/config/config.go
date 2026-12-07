@@ -83,6 +83,8 @@ type Config struct {
 	EvidenceQueryTimeout  time.Duration
 	EvidenceMaxTimeRange  time.Duration
 	EvidenceMaxResults    int
+	AIEngineURL           string
+	AIRequestTimeout      time.Duration
 }
 
 // Load reads configuration from process environment variables and validates it.
@@ -121,6 +123,8 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		EvidenceQueryTimeout:  5 * time.Second,
 		EvidenceMaxTimeRange:  6 * time.Hour,
 		EvidenceMaxResults:    50,
+		AIEngineURL:           strings.TrimRight(strings.TrimSpace(getenv("AI_ENGINE_URL")), "/"),
+		AIRequestTimeout:      30 * time.Second,
 	}
 
 	var parseErrs []error
@@ -175,6 +179,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	parseDurationField(getenv, "EVIDENCE_QUERY_TIMEOUT", &cfg.EvidenceQueryTimeout, &parseErrs)
 	parseDurationField(getenv, "EVIDENCE_MAX_TIME_RANGE", &cfg.EvidenceMaxTimeRange, &parseErrs)
 	parseIntField(getenv, "EVIDENCE_MAX_RESULTS", &cfg.EvidenceMaxResults, &parseErrs)
+	parseDurationField(getenv, "AI_REQUEST_TIMEOUT", &cfg.AIRequestTimeout, &parseErrs)
 
 	if raw := strings.TrimSpace(getenv("CORS_ALLOWED_ORIGINS")); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
@@ -295,12 +300,16 @@ func (c Config) Validate() error {
 		{"LOKI_URL", c.LokiURL},
 		{"TEMPO_URL", c.TempoURL},
 		{"GRAFANA_URL", c.GrafanaURL},
+		{"AI_ENGINE_URL", c.AIEngineURL},
 	} {
 		if pair.val != "" {
 			if err := validateHTTPURL(pair.name, pair.val); err != nil {
 				errs = append(errs, err)
 			}
 		}
+	}
+	if c.AIRequestTimeout < time.Second || c.AIRequestTimeout > 120*time.Second {
+		errs = append(errs, errors.New("AI_REQUEST_TIMEOUT must be between 1s and 120s"))
 	}
 	if c.EvidenceQueryTimeout < 100*time.Millisecond || c.EvidenceQueryTimeout > 30*time.Second {
 		errs = append(errs, errors.New("EVIDENCE_QUERY_TIMEOUT must be between 100ms and 30s"))
