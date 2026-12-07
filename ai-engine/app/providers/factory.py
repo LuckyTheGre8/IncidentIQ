@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from app.config import AISettings
-from app.providers.base import ModelProvider, ProviderUnavailableError
+from app.providers.base import ModelProvider
 from app.providers.mock import MockModelProvider
+from app.providers.openai_compatible import OpenAICompatibleProvider
 
 
 def build_provider(settings: AISettings) -> ModelProvider:
@@ -10,7 +11,10 @@ def build_provider(settings: AISettings) -> ModelProvider:
     if settings.provider == "mock":
         return MockModelProvider()
     if settings.provider == "openai_compatible":
-        raise ProviderUnavailableError(
-            "openai_compatible provider is not configured in this build step"
+        return OpenAICompatibleProvider(
+            base_url=settings.llm_base_url,
+            model=settings.llm_model,
+            api_key=settings.llm_api_key,
+            timeout_seconds=settings.request_timeout_seconds,
         )
     raise ValueError(f"unsupported AI provider: {settings.provider}")
