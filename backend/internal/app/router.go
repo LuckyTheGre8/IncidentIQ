@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/alerts"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/auth"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/correlation"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/organizations"
@@ -56,6 +58,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var webhookIngestor alerts.WebhookIngestor
 	var incWorkflow *incidents.WorkflowService
 	var topoBuilder *topology.Builder
+	var correlator *correlation.Correlator
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -69,6 +72,7 @@ func NewHandler(deps Dependencies) http.Handler {
 		webhookIngestor = alerts.NewIngestionService(deps.Pool, alertsRepo, svcRepo, jobsRepo, auditRepo, logger)
 		incWorkflow = incidents.NewWorkflowService(deps.Pool, incRepo, svcRepo, orgRepo, auditRepo, logger)
 		topoBuilder = topology.NewBuilder(svcRepo)
+		correlator = correlation.NewCorrelator(deps.Pool, incRepo, svcRepo, topoBuilder, nil, logger)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -148,7 +152,8 @@ func NewHandler(deps Dependencies) http.Handler {
 
 			mux.Handle("GET /api/v1/incidents", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidents(incRepo))))
 			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, svcRepo, alertsRepo, auditRepo))))
-			mux.Handle("GET /api/v1/incidents/{incidentID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncident(incRepo))))
+			mux.Handle("GET /api/v1/incidents/{incidentID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncident(incRepo, correlator))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/correlate", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleRunIncidentCorrelation(correlator))))
 			mux.Handle("PATCH /api/v1/incidents/{incidentID}", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handlePatchIncident(incWorkflow))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/acknowledge", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleIncidentTextAction(incWorkflow, "failed to acknowledge incident", (*incidents.WorkflowService).Acknowledge))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/assign", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAssignIncident(incWorkflow))))
@@ -623,7 +628,7 @@ func handleCreateIncident(pool *pgxpool.Pool, repo *incidents.Repository, svcRep
 	}
 }
 
-func handleGetIncident(repo *incidents.Repository) http.HandlerFunc {
+func handleGetIncident(repo *incidents.Repository, corr *correlation.Correlator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tc, ok := auth.TenantFromContext(r.Context())
 		if !ok || repo == nil {
@@ -651,10 +656,44 @@ func handleGetIncident(repo *incidents.Repository) http.HandlerFunc {
 		if linkedAlerts == nil {
 			linkedAlerts = []incidents.IncidentAlertRef{}
 		}
+		findings := []correlation.Finding{}
+		if corr != nil {
+			if list, corrErr := corr.ListIncidentCorrelations(r.Context(), tc.OrganizationID, inc.ID); corrErr == nil && list != nil {
+				findings = list
+			}
+		}
 		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-			"incident": inc,
-			"alerts":   linkedAlerts,
+			"incident":     inc,
+			"alerts":       linkedAlerts,
+			"correlations": findings,
 		})
+	}
+}
+
+func handleRunIncidentCorrelation(corr *correlation.Correlator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || corr == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "correlation engine unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		if _, err := corr.CorrelateRelatedIncidents(r.Context(), tc.OrganizationID, incID, 30*time.Minute); err != nil {
+			writeIncidentWorkflowError(w, r, err, "failed to correlate related incidents")
+			return
+		}
+		findings, err := corr.ListIncidentCorrelations(r.Context(), tc.OrganizationID, incID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to load correlations")
+			return
+		}
+		if findings == nil {
+			findings = []correlation.Finding{}
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"correlations": findings})
 	}
 }
 

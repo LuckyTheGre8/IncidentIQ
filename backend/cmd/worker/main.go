@@ -10,19 +10,26 @@ import (
 
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/alerts"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/correlation"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/logging"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/services"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/topology"
+	"github.com/google/uuid"
 )
 
 type alertIncidentBridge struct {
-	grouping *incidents.GroupingService
+	grouping   *incidents.GroupingService
+	correlator *correlation.Correlator
+	svcRepo    *services.Repository
+	groupCfg   incidents.GroupingConfig
 }
 
 func (b alertIncidentBridge) HandleProcessedAlertEvent(ctx context.Context, ev alerts.AlertEvent) error {
-	_, err := b.grouping.AssociateAlertSignal(ctx, incidents.AlertSignal{
+	res, err := b.grouping.AssociateAlertSignal(ctx, incidents.AlertSignal{
 		AlertEventID:    ev.ID,
 		OrganizationID:  ev.OrganizationID,
 		ServiceID:       ev.ServiceID,
@@ -34,7 +41,28 @@ func (b alertIncidentBridge) HandleProcessedAlertEvent(ctx context.Context, ev a
 		Annotations:     ev.Annotations,
 		SourceTimestamp: ev.SourceTimestamp,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if res.IncidentID != uuid.Nil && b.correlator != nil {
+		var svc *services.Service
+		if ev.ServiceID != nil && b.svcRepo != nil {
+			if loaded, svcErr := b.svcRepo.GetServiceByID(ctx, ev.OrganizationID, *ev.ServiceID); svcErr == nil {
+				svc = &loaded
+			}
+		}
+		identity := correlation.NormalizeServiceIdentity(ev.Labels, svc)
+		if _, corrErr := b.correlator.RecordAlertGroupFinding(
+			ctx, ev.OrganizationID, res.IncidentID, b.groupCfg.Strategy, identity,
+			ev.Fingerprint, b.groupCfg.DeduplicationWindow, ev.SourceTimestamp,
+		); corrErr != nil {
+			return corrErr
+		}
+		if _, topoErr := b.correlator.CorrelateRelatedIncidents(ctx, ev.OrganizationID, res.IncidentID, b.groupCfg.DeduplicationWindow); topoErr != nil {
+			return topoErr
+		}
+	}
+	return nil
 }
 
 func main() {
@@ -63,10 +91,19 @@ func main() {
 
 	alertsRepo := alerts.NewRepository(pool)
 	incidentsRepo := incidents.NewRepository(pool)
+	svcRepo := services.NewRepository(pool)
 	jobsRepo := jobs.NewRepository(pool)
 	auditRepo := audit.NewRepository(pool)
-	groupingSvc := incidents.NewGroupingService(pool, incidentsRepo, auditRepo, incidents.DefaultGroupingConfig(), logger)
-	processor := alerts.NewOutboxProcessor(alertsRepo, jobsRepo, auditRepo, alertIncidentBridge{grouping: groupingSvc}, logger)
+	topoBuilder := topology.NewBuilder(svcRepo)
+	groupCfg := incidents.DefaultGroupingConfig()
+	groupingSvc := incidents.NewGroupingService(pool, incidentsRepo, auditRepo, groupCfg, logger)
+	correlator := correlation.NewCorrelator(pool, incidentsRepo, svcRepo, topoBuilder, nil, logger)
+	processor := alerts.NewOutboxProcessor(alertsRepo, jobsRepo, auditRepo, alertIncidentBridge{
+		grouping:   groupingSvc,
+		correlator: correlator,
+		svcRepo:    svcRepo,
+		groupCfg:   groupCfg,
+	}, logger)
 
 	worker := jobs.NewWorker(jobsRepo, jobs.WorkerConfig{
 		BatchSize:      20,
