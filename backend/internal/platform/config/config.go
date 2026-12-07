@@ -76,6 +76,13 @@ type Config struct {
 	WebhookRateLimitRPS   float64
 	WebhookRateLimitBurst int
 	CORSAllowedOrigins    []string
+	PrometheusURL         string
+	LokiURL               string
+	TempoURL              string
+	GrafanaURL            string
+	EvidenceQueryTimeout  time.Duration
+	EvidenceMaxTimeRange  time.Duration
+	EvidenceMaxResults    int
 }
 
 // Load reads configuration from process environment variables and validates it.
@@ -107,6 +114,13 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		RateLimitBurst:        40,
 		WebhookRateLimitRPS:   10,
 		WebhookRateLimitBurst: 20,
+		PrometheusURL:         strings.TrimRight(strings.TrimSpace(getenv("PROMETHEUS_URL")), "/"),
+		LokiURL:               strings.TrimRight(strings.TrimSpace(getenv("LOKI_URL")), "/"),
+		TempoURL:              strings.TrimRight(strings.TrimSpace(getenv("TEMPO_URL")), "/"),
+		GrafanaURL:            strings.TrimRight(strings.TrimSpace(getenv("GRAFANA_URL")), "/"),
+		EvidenceQueryTimeout:  5 * time.Second,
+		EvidenceMaxTimeRange:  6 * time.Hour,
+		EvidenceMaxResults:    50,
 	}
 
 	var parseErrs []error
@@ -158,6 +172,9 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	parseIntField(getenv, "RATE_LIMIT_BURST", &cfg.RateLimitBurst, &parseErrs)
 	parseFloatField(getenv, "WEBHOOK_RATE_LIMIT_RPS", &cfg.WebhookRateLimitRPS, &parseErrs)
 	parseIntField(getenv, "WEBHOOK_RATE_LIMIT_BURST", &cfg.WebhookRateLimitBurst, &parseErrs)
+	parseDurationField(getenv, "EVIDENCE_QUERY_TIMEOUT", &cfg.EvidenceQueryTimeout, &parseErrs)
+	parseDurationField(getenv, "EVIDENCE_MAX_TIME_RANGE", &cfg.EvidenceMaxTimeRange, &parseErrs)
+	parseIntField(getenv, "EVIDENCE_MAX_RESULTS", &cfg.EvidenceMaxResults, &parseErrs)
 
 	if raw := strings.TrimSpace(getenv("CORS_ALLOWED_ORIGINS")); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
@@ -270,6 +287,31 @@ func (c Config) Validate() error {
 		}
 	}
 
+	for _, pair := range []struct {
+		name string
+		val  string
+	}{
+		{"PROMETHEUS_URL", c.PrometheusURL},
+		{"LOKI_URL", c.LokiURL},
+		{"TEMPO_URL", c.TempoURL},
+		{"GRAFANA_URL", c.GrafanaURL},
+	} {
+		if pair.val != "" {
+			if err := validateHTTPURL(pair.name, pair.val); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	if c.EvidenceQueryTimeout < 100*time.Millisecond || c.EvidenceQueryTimeout > 30*time.Second {
+		errs = append(errs, errors.New("EVIDENCE_QUERY_TIMEOUT must be between 100ms and 30s"))
+	}
+	if c.EvidenceMaxTimeRange < time.Minute || c.EvidenceMaxTimeRange > 24*time.Hour {
+		errs = append(errs, errors.New("EVIDENCE_MAX_TIME_RANGE must be between 1m and 24h"))
+	}
+	if c.EvidenceMaxResults < 1 || c.EvidenceMaxResults > 200 {
+		errs = append(errs, errors.New("EVIDENCE_MAX_RESULTS must be between 1 and 200"))
+	}
+
 	if c.LocalDevAuthEnabled && c.Env != EnvProduction {
 		if len(c.LocalDevAuthSecret.Value()) < minSecretLen {
 			errs = append(errs, fmt.Errorf("LOCAL_DEV_AUTH_SECRET must be at least %d characters when LOCAL_DEV_AUTH_ENABLED=true", minSecretLen))
@@ -365,6 +407,20 @@ func validateOIDCIssuerURL(raw string, prod bool) error {
 		}
 	} else if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("OIDC_ISSUER_URL scheme must be http or https; got %q", u.Scheme)
+	}
+	return nil
+}
+
+func validateHTTPURL(name, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid %s: %w", name, err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s must be a valid http or https URL with host", name)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%s must not embed credentials in URL", name)
 	}
 	return nil
 }
