@@ -11,6 +11,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/alerts"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/correlation"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/deployments"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
@@ -58,7 +59,7 @@ func (b alertIncidentBridge) HandleProcessedAlertEvent(ctx context.Context, ev a
 		); corrErr != nil {
 			return corrErr
 		}
-		if _, topoErr := b.correlator.CorrelateRelatedIncidents(ctx, ev.OrganizationID, res.IncidentID, b.groupCfg.DeduplicationWindow); topoErr != nil {
+		if _, topoErr := b.correlator.CorrelateAll(ctx, ev.OrganizationID, res.IncidentID); topoErr != nil {
 			return topoErr
 		}
 	}
@@ -92,12 +93,13 @@ func main() {
 	alertsRepo := alerts.NewRepository(pool)
 	incidentsRepo := incidents.NewRepository(pool)
 	svcRepo := services.NewRepository(pool)
+	depRepo := deployments.NewRepository(pool, svcRepo)
 	jobsRepo := jobs.NewRepository(pool)
 	auditRepo := audit.NewRepository(pool)
 	topoBuilder := topology.NewBuilder(svcRepo)
 	groupCfg := incidents.DefaultGroupingConfig()
 	groupingSvc := incidents.NewGroupingService(pool, incidentsRepo, auditRepo, groupCfg, logger)
-	correlator := correlation.NewCorrelator(pool, incidentsRepo, svcRepo, topoBuilder, nil, logger)
+	correlator := correlation.NewCorrelator(pool, incidentsRepo, svcRepo, topoBuilder, correlation.NewDeploymentLookup(depRepo), logger)
 	processor := alerts.NewOutboxProcessor(alertsRepo, jobsRepo, auditRepo, alertIncidentBridge{
 		grouping:   groupingSvc,
 		correlator: correlator,
