@@ -1,18 +1,28 @@
 import { Navigate, Route, Routes } from "react-router-dom";
+import { AppShell } from "../components/layout/AppShell";
+import { PageHeader } from "../components/ui/PageHeader";
+import { StateNotice } from "../components/ui/StateNotice";
 import { LoginPage } from "../features/auth/LoginPage";
 import { RequireAuth } from "../features/auth/RequireAuth";
 
-interface RoutePlaceholderProps {
+function ShellPage({
+  title,
+  subtitle,
+  noticeTitle,
+  noticeMessage,
+}: {
   title: string;
-  description: string;
-}
-
-function RoutePlaceholder({ title, description }: RoutePlaceholderProps) {
+  subtitle: string;
+  noticeTitle: string;
+  noticeMessage: string;
+}) {
   return (
-    <main id="main-content" tabIndex={-1} style={{ padding: "2rem" }}>
-      <h1>{title}</h1>
-      <p style={{ color: "var(--iq-text-muted)" }}>{description}</p>
-    </main>
+    <RequireAuth>
+      <AppShell>
+        <PageHeader title={title} subtitle={subtitle} />
+        <StateNotice variant="empty" title={noticeTitle} message={noticeMessage} />
+      </AppShell>
+    </RequireAuth>
   );
 }
 
@@ -23,78 +33,78 @@ export function AppRoutes() {
       <Route
         path="/overview"
         element={
-          <RequireAuth>
-            <RoutePlaceholder
-              title="Overview"
-              description="Active incidents, affected services, and recent deployments."
-            />
-          </RequireAuth>
+          <ShellPage
+            title="Overview"
+            subtitle="Active incidents, affected services, and recent deployments."
+            noticeTitle="Overview workspace ready"
+            noticeMessage="Live overview metrics will load from the control plane."
+          />
         }
       />
       <Route
         path="/incidents"
         element={
-          <RequireAuth>
-            <RoutePlaceholder
-              title="Incidents"
-              description="Searchable and filterable incident queue."
-            />
-          </RequireAuth>
+          <ShellPage
+            title="Incidents"
+            subtitle="Searchable and filterable incident queue."
+            noticeTitle="Incident queue ready"
+            noticeMessage="Incidents load from /api/v1/incidents."
+          />
         }
       />
       <Route
         path="/incidents/:incidentId"
         element={
-          <RequireAuth>
-            <RoutePlaceholder
-              title="Incident Detail"
-              description="Timeline, alerts, evidence panels, and advisory AI investigations."
-            />
-          </RequireAuth>
+          <ShellPage
+            title="Incident Detail"
+            subtitle="Timeline, alerts, evidence panels, and advisory AI investigations."
+            noticeTitle="Incident detail ready"
+            noticeMessage="Select an incident to inspect correlated evidence and AI hypotheses."
+          />
         }
       />
       <Route
         path="/services"
         element={
-          <RequireAuth>
-            <RoutePlaceholder
-              title="Services"
-              description="Monitored service catalog, ownership, and runbooks."
-            />
-          </RequireAuth>
+          <ShellPage
+            title="Services"
+            subtitle="Monitored service catalog, ownership, and runbooks."
+            noticeTitle="Service catalog ready"
+            noticeMessage="Services load from /api/v1/services."
+          />
         }
       />
       <Route
         path="/topology"
         element={
-          <RequireAuth>
-            <RoutePlaceholder
-              title="Topology"
-              description="Service dependency graph with declared and observed edges."
-            />
-          </RequireAuth>
+          <ShellPage
+            title="Topology"
+            subtitle="Service dependency graph with declared and observed edges."
+            noticeTitle="Topology view ready"
+            noticeMessage="Topology edges load from /api/v1/topology."
+          />
         }
       />
       <Route
         path="/reliability"
         element={
-          <RequireAuth>
-            <RoutePlaceholder
-              title="Reliability"
-              description="SLO compliance, error budgets, and MTTD/MTTA/MTTR analytics."
-            />
-          </RequireAuth>
+          <ShellPage
+            title="Reliability"
+            subtitle="SLO compliance, error budgets, and MTTD/MTTA/MTTR analytics."
+            noticeTitle="Reliability analytics"
+            noticeMessage="SLI/SLO definitions and analytics are scheduled in CP-18."
+          />
         }
       />
       <Route
         path="/settings"
         element={
-          <RequireAuth>
-            <RoutePlaceholder
-              title="Settings"
-              description="Organization memberships, integrations, and AI provider settings."
-            />
-          </RequireAuth>
+          <ShellPage
+            title="Settings"
+            subtitle="Organization memberships, integrations, and AI provider settings."
+            noticeTitle="Settings workspace"
+            noticeMessage="Organization memberships and role context are shown above."
+          />
         }
       />
       <Route path="*" element={<Navigate to="/overview" replace />} />
