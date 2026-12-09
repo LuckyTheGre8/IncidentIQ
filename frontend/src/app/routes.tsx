@@ -4,6 +4,7 @@ import { PageHeader } from "../components/ui/PageHeader";
 import { StateNotice } from "../components/ui/StateNotice";
 import { LoginPage } from "../features/auth/LoginPage";
 import { RequireAuth } from "../features/auth/RequireAuth";
+import { IncidentsListPage } from "../features/incidents/IncidentsListPage";
 
 function ShellPage({
   title,
@@ -44,12 +45,11 @@ export function AppRoutes() {
       <Route
         path="/incidents"
         element={
-          <ShellPage
-            title="Incidents"
-            subtitle="Searchable and filterable incident queue."
-            noticeTitle="Incident queue ready"
-            noticeMessage="Incidents load from /api/v1/incidents."
-          />
+          <RequireAuth>
+            <AppShell>
+              <IncidentsListPage />
+            </AppShell>
+          </RequireAuth>
         }
       />
       <Route
