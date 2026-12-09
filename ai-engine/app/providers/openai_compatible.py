@@ -111,6 +111,11 @@ class OpenAICompatibleProvider(ModelProvider):
         if not isinstance(message, dict):
             raise InvalidModelOutputError("provider choice missing message object")
 
+        if message.get("tool_calls"):
+            raise InvalidModelOutputError(
+                "provider attempted tool_calls; arbitrary tool execution is forbidden"
+            )
+
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
             raise InvalidModelOutputError("provider message content is empty")

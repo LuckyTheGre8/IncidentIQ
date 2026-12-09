@@ -3,6 +3,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from app.analysis.prompt_builder import PROMPT_VERSION, build_analysis_prompts
+from app.guardrails import sanitize_evidence_package
 from app.providers.base import InvalidModelOutputError, ModelProvider
 from app.schemas.contracts import SCHEMA_VERSION, EvidencePackage, InvestigationReport
 
@@ -14,11 +15,12 @@ class InvestigationAnalyzer:
         self._provider = provider
 
     async def investigate(self, package: EvidencePackage) -> InvestigationReport:
-        system_prompt, user_prompt = build_analysis_prompts(package)
+        sanitized_pkg, guardrail_warnings = sanitize_evidence_package(package)
+        system_prompt, user_prompt = build_analysis_prompts(sanitized_pkg)
         raw_result = await self._provider.generate_investigation(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
-            package=package,
+            package=sanitized_pkg,
         )
 
         payload = dict(raw_result.parsed_payload)
@@ -33,5 +35,15 @@ class InvestigationAnalyzer:
             raise InvalidModelOutputError(
                 f"model output failed InvestigationReport validation: {exc}"
             ) from exc
+
+        if guardrail_warnings:
+            extra = [
+                f"Untrusted input guardrail applied: {w}." for w in guardrail_warnings
+            ]
+            combined = list(report.limitations)
+            for note in extra:
+                if note not in combined and len(combined) < 10:
+                    combined.append(note)
+            report.limitations = combined
 
         return report
