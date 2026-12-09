@@ -89,6 +89,25 @@ func TestAIInvestigationPersistenceRedactionAndUnavailableSurfacing(t *testing.T
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/postmortems/draft" {
+			_, _ = w.Write([]byte(`{
+				"schema_version":"v1",
+				"advisory_only":true,
+				"human_review_required":true,
+				"incident_id":"` + incA.ID.String() + `",
+				"incident_number":1,
+				"title":"Checkout latency surge",
+				"impact_summary":"Checkout API experienced elevated latency.",
+				"confirmed_facts":["Incident opened with severity high."],
+				"timeline_summary":["incident_opened"],
+				"hypotheses_and_uncertainty":["Hypothesis #1 [unsupported, confidence=low]: Recent deploy v2.0.1"],
+				"action_items":["[Human Review] Verify rollback readiness."],
+				"missing_evidence":["No prometheus evidence items attached."],
+				"limitations":["Human review required."],
+				"markdown_draft":"# Postmortem Draft\n## Confirmed Facts\n- Incident opened.\n## Hypotheses & Uncertainty\n- Hypothesis #1\n## Action Items\n- [ ] Verify rollback."
+			}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{
 			"schema_version":"v1",
 			"advisory_only":true,
@@ -213,5 +232,35 @@ func TestAIInvestigationPersistenceRedactionAndUnavailableSurfacing(t *testing.T
 	defer func() { _ = incResp.Body.Close() }()
 	if incResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected incident preserved (200) after AI outage, got %d", incResp.StatusCode)
+	}
+
+	// 5. Postmortem draft persistence, separation of facts/hypotheses/actions, RBAC & tenant isolation
+	failAI.Store(false)
+	pmURL := srv.URL + "/api/v1/incidents/" + incA.ID.String() + "/postmortems"
+	if r := doAuthRequest(t, client, http.MethodPost, pmURL+"/draft", tokView, orgA.ID.String(), map[string]any{}); r.StatusCode != http.StatusForbidden {
+		_ = r.Body.Close()
+		t.Fatalf("viewer POST /postmortems/draft expected 403, got %d", r.StatusCode)
+	}
+	if r := doAuthRequest(t, client, http.MethodGet, pmURL, tokOrgB, orgB.ID.String(), nil); r.StatusCode != http.StatusNotFound {
+		_ = r.Body.Close()
+		t.Fatalf("cross-tenant GET /postmortems expected 404, got %d", r.StatusCode)
+	}
+	pmResp := doAuthRequest(t, client, http.MethodPost, pmURL+"/draft", tokResp, orgA.ID.String(), map[string]any{})
+	defer func() { _ = pmResp.Body.Close() }()
+	if pmResp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(pmResp.Body)
+		t.Fatalf("POST /postmortems/draft expected 201, got %d: %s", pmResp.StatusCode, string(body))
+	}
+	var createdPM ai.Postmortem
+	if err := json.NewDecoder(pmResp.Body).Decode(&createdPM); err != nil {
+		t.Fatalf("decode postmortem: %v", err)
+	}
+	if createdPM.Status != "draft" || !createdPM.HumanReviewRequired || len(createdPM.ConfirmedFacts) == 0 || len(createdPM.HypothesesAndUncertainty) == 0 || len(createdPM.ActionItems) == 0 {
+		t.Fatalf("unexpected postmortem draft: %+v", createdPM)
+	}
+	listPMResp := doAuthRequest(t, client, http.MethodGet, pmURL, tokView, orgA.ID.String(), nil)
+	defer func() { _ = listPMResp.Body.Close() }()
+	if listPMResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /postmortems expected 200, got %d", listPMResp.StatusCode)
 	}
 }

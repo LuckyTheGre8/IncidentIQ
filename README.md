@@ -2,7 +2,7 @@
 
 **IncidentIQ** is an open-source incident management and observability investigation platform for software services. It ingests alerts from Prometheus/Alertmanager, groups related signals into incidents, correlates telemetry across metrics, logs, traces, and deployments, and provides an advisory, evidence-linked AI investigation workflow.
 
-> **Project status:** Control plane, PostgreSQL persistence, security baseline, instrumented demo services, detection rules, reliable webhook intake, incident domain/responder workflow, topology/correlation engine, bounded telemetry evidence adapters, and advisory AI investigation service implemented (`CP-01`, `CP-03`–`CP-06`, `CP-09`–`CP-13` complete; `CP-02`, `CP-07`, and `CP-08` Compose/observability/alerting configs added pending Docker runtime validation). Next per [AGENTS.md](AGENTS.md): `CP-14` (SLOs, analytics, and postmortems).
+> **Project status:** Control plane, PostgreSQL persistence, security baseline, instrumented demo services, detection rules, reliable webhook intake, incident domain/responder workflow, topology/correlation engine, bounded telemetry evidence adapters, advisory AI investigation service, and AI safety/evaluation/postmortem drafts implemented (`CP-01`, `CP-03`–`CP-06`, `CP-09`–`CP-14` complete; `CP-02`, `CP-07`, and `CP-08` Compose/observability/alerting configs added pending Docker runtime validation). Next per [AGENTS.md](AGENTS.md): `CP-15` (frontend foundation and authenticated application shell).
 
 ---
 

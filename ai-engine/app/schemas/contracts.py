@@ -126,3 +126,33 @@ class InvestigationReport(BaseModel):
     human_remediation_suggestions: list[str] = Field(default_factory=list, max_length=10)
     missing_evidence: list[str] = Field(default_factory=list, max_length=10)
     limitations: list[str] = Field(default_factory=list, max_length=10)
+
+
+class PostmortemDraftRequest(BaseModel):
+    """Input payload for generating a human-reviewable postmortem draft."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    package: EvidencePackage
+    investigation_report: InvestigationReport | None = None
+
+
+class PostmortemDraft(BaseModel):
+    """Structured postmortem draft separating confirmed facts, hypotheses, and action items."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["v1"] = "v1"
+    advisory_only: Literal[True] = True
+    human_review_required: Literal[True] = True
+    incident_id: str = Field(min_length=1, max_length=64)
+    incident_number: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=300)
+    impact_summary: str = Field(min_length=1, max_length=2000)
+    confirmed_facts: list[str] = Field(default_factory=list, max_length=25)
+    timeline_summary: list[str] = Field(default_factory=list, max_length=25)
+    hypotheses_and_uncertainty: list[str] = Field(default_factory=list, max_length=15)
+    action_items: list[str] = Field(default_factory=list, max_length=15)
+    missing_evidence: list[str] = Field(default_factory=list, max_length=10)
+    limitations: list[str] = Field(default_factory=list, max_length=10)
+    markdown_draft: str = Field(min_length=1, max_length=16000)

@@ -4,13 +4,20 @@ import json
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import ValidationError
 
+from app.analysis import generate_postmortem_draft
 from app.config import AISettings
 from app.providers.base import (
     InvalidModelOutputError,
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
-from app.schemas.contracts import EvidencePackage, InvestigationReport, SCHEMA_VERSION
+from app.schemas.contracts import (
+    EvidencePackage,
+    InvestigationReport,
+    PostmortemDraft,
+    PostmortemDraftRequest,
+    SCHEMA_VERSION,
+)
 
 
 def create_router(settings: AISettings, analyzer=None) -> APIRouter:
@@ -69,5 +76,24 @@ def create_router(settings: AISettings, analyzer=None) -> APIRouter:
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=str(exc),
             ) from exc
+
+    @router.post("/api/v1/postmortems/draft", response_model=PostmortemDraft)
+    async def draft_postmortem(request: Request) -> PostmortemDraft:
+        raw_body = await request.body()
+        if len(raw_body) > settings.max_payload_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=f"Postmortem request exceeds {settings.max_payload_bytes} byte limit",
+            )
+        try:
+            payload_obj = json.loads(raw_body)
+            req = PostmortemDraftRequest.model_validate(payload_obj)
+        except (ValueError, ValidationError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Invalid postmortem request: {exc}",
+            ) from exc
+
+        return generate_postmortem_draft(req.package, req.investigation_report)
 
     return router

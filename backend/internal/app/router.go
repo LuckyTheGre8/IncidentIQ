@@ -191,6 +191,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/incidents/{incidentID}/investigations", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleRunIncidentInvestigation(aiSvc))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}/investigations", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentInvestigations(aiSvc))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}/investigations/{investigationID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncidentInvestigation(aiSvc))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/postmortems/draft", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleDraftIncidentPostmortem(aiSvc))))
+			mux.Handle("GET /api/v1/incidents/{incidentID}/postmortems", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentPostmortems(aiSvc))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -1368,5 +1370,68 @@ func handleGetIncidentInvestigation(svc *ai.InvestigationService) http.HandlerFu
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusOK, inv)
+	}
+}
+
+func handleDraftIncidentPostmortem(svc *ai.InvestigationService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "ai postmortem service unavailable")
+			return
+		}
+		incID, err := uuid.Parse(r.PathValue("incidentID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incident_id")
+			return
+		}
+
+		pm, err := svc.DraftPostmortem(r.Context(), tc.OrganizationID, incID, tc.UserID, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident not found")
+				return
+			}
+			if errors.Is(err, ai.ErrAIUnavailable) {
+				httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "ai postmortem service unavailable")
+				return
+			}
+			if errors.Is(err, ai.ErrAIInvalidOutput) {
+				httpserver.WriteError(w, r, http.StatusBadGateway, "bad_gateway", "ai postmortem service returned invalid draft")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to draft postmortem")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, pm)
+	}
+}
+
+func handleListIncidentPostmortems(svc *ai.InvestigationService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "ai postmortem service unavailable")
+			return
+		}
+		incID, err := uuid.Parse(r.PathValue("incidentID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incident_id")
+			return
+		}
+
+		items, err := svc.ListPostmortems(r.Context(), tc.OrganizationID, incID)
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list postmortems")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+			"incident_id": incID,
+			"items":       items,
+		})
 	}
 }

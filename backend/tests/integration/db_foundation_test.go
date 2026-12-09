@@ -101,8 +101,8 @@ func TestMigrationsRoundTripOnEmptyDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrationStatus failed: %v", err)
 	}
-	if len(statuses) != 8 {
-		t.Fatalf("expected 8 migrations, got %d", len(statuses))
+	if len(statuses) != 9 {
+		t.Fatalf("expected 9 migrations, got %d", len(statuses))
 	}
 	for _, st := range statuses {
 		if st.State != "applied" {
@@ -115,6 +115,7 @@ func TestMigrationsRoundTripOnEmptyDatabase(t *testing.T) {
 		"alert_sources", "alert_events", "incidents", "incident_groups", "incident_alerts",
 		"incident_timeline_events", "audit_events", "idempotency_records", "outbox_events", "jobs",
 		"deployments", "incident_correlations", "evidence_items", "incident_investigations",
+		"incident_postmortems",
 	}
 	for _, tbl := range expectedTables {
 		var exists bool

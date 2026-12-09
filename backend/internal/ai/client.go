@@ -196,3 +196,73 @@ func (c *Client) Investigate(ctx context.Context, pkg EvidencePackage) (Investig
 	}
 	return report, nil
 }
+
+// PostmortemDraftRequest carries a bounded EvidencePackage and optional InvestigationReport.
+type PostmortemDraftRequest struct {
+	Package             EvidencePackage      `json:"package"`
+	InvestigationReport *InvestigationReport `json:"investigation_report,omitempty"`
+}
+
+// PostmortemDraft is the structured, human-reviewable postmortem draft returned by the AI service.
+type PostmortemDraft struct {
+	SchemaVersion            string   `json:"schema_version"`
+	AdvisoryOnly             bool     `json:"advisory_only"`
+	HumanReviewRequired      bool     `json:"human_review_required"`
+	IncidentID               string   `json:"incident_id"`
+	IncidentNumber           int64    `json:"incident_number"`
+	Title                    string   `json:"title"`
+	ImpactSummary            string   `json:"impact_summary"`
+	ConfirmedFacts           []string `json:"confirmed_facts"`
+	TimelineSummary          []string `json:"timeline_summary"`
+	HypothesesAndUncertainty []string `json:"hypotheses_and_uncertainty"`
+	ActionItems              []string `json:"action_items"`
+	MissingEvidence          []string `json:"missing_evidence"`
+	Limitations              []string `json:"limitations"`
+	MarkdownDraft            string   `json:"markdown_draft"`
+}
+
+// DraftPostmortem calls POST /api/v1/postmortems/draft on the AI service.
+func (c *Client) DraftPostmortem(ctx context.Context, reqPayload PostmortemDraftRequest) (PostmortemDraft, error) {
+	if c == nil || c.baseURL == "" {
+		return PostmortemDraft{}, fmt.Errorf("%w: AI_ENGINE_URL is not configured", ErrAIUnavailable)
+	}
+
+	body, err := json.Marshal(reqPayload)
+	if err != nil {
+		return PostmortemDraft{}, fmt.Errorf("marshal postmortem draft request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/postmortems/draft", bytes.NewReader(body))
+	if err != nil {
+		return PostmortemDraft{}, fmt.Errorf("build postmortem draft request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return PostmortemDraft{}, fmt.Errorf("%w: %v", ErrAIUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxAIResponseBytes))
+	if err != nil {
+		return PostmortemDraft{}, fmt.Errorf("%w: read response: %v", ErrAIUnavailable, err)
+	}
+
+	if resp.StatusCode >= 500 {
+		return PostmortemDraft{}, fmt.Errorf("%w: status %d", ErrAIUnavailable, resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return PostmortemDraft{}, fmt.Errorf("%w: unexpected status %d", ErrAIInvalidOutput, resp.StatusCode)
+	}
+
+	var draft PostmortemDraft
+	if err := json.Unmarshal(respBytes, &draft); err != nil {
+		return PostmortemDraft{}, fmt.Errorf("%w: decode postmortem draft: %v", ErrAIInvalidOutput, err)
+	}
+	if draft.SchemaVersion != "v1" || !draft.AdvisoryOnly || !draft.HumanReviewRequired || strings.TrimSpace(draft.MarkdownDraft) == "" {
+		return PostmortemDraft{}, fmt.Errorf("%w: missing required v1 postmortem draft fields", ErrAIInvalidOutput)
+	}
+	return draft, nil
+}
