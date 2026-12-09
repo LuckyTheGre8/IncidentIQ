@@ -1,0 +1,203 @@
+export type Role = "owner" | "admin" | "responder" | "viewer";
+
+export type IncidentStatus =
+  | "open"
+  | "acknowledged"
+  | "investigating"
+  | "resolved"
+  | "closed";
+
+export type IncidentSeverity =
+  | "critical"
+  | "high"
+  | "medium"
+  | "low"
+  | "informational";
+
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    request_id?: string;
+  };
+}
+
+export interface Principal {
+  user_id?: string;
+  subject: string;
+  email: string;
+  display_name: string;
+  auth_method: string;
+}
+
+export interface MembershipSummary {
+  organization_id: string;
+  organization_slug: string;
+  organization_name: string;
+  role: Role;
+  status: string;
+}
+
+export interface MeResponse {
+  user: Principal;
+  memberships: MembershipSummary[];
+}
+
+export interface Service {
+  id: string;
+  organization_id: string;
+  slug: string;
+  name: string;
+  environment: string;
+  tier: string;
+  owner_team: string;
+  runbook_url: string;
+  tags: Record<string, string>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Incident {
+  id: string;
+  organization_id: string;
+  service_id?: string;
+  incident_number: number;
+  title: string;
+  description: string;
+  status: IncidentStatus;
+  severity: IncidentSeverity;
+  assignee_user_id?: string;
+  opened_at: string;
+  acknowledged_at?: string;
+  resolved_at?: string;
+  closed_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AlertEvent {
+  id: string;
+  organization_id: string;
+  fingerprint: string;
+  status: string;
+  severity: string;
+  title: string;
+  service_slug?: string;
+  source_timestamp: string;
+  created_at: string;
+}
+
+export interface Deployment {
+  id: string;
+  organization_id: string;
+  service_id: string;
+  environment: string;
+  change_type: string;
+  version: string;
+  commit_sha?: string;
+  summary?: string;
+  actor?: string;
+  source: string;
+  deployed_at: string;
+  created_at: string;
+}
+
+export interface EvidenceItem {
+  id: string;
+  organization_id: string;
+  incident_id: string;
+  service_id?: string;
+  evidence_id: string;
+  source_type: "prometheus" | "loki" | "tempo";
+  query_summary: string;
+  query_window_start: string;
+  query_window_end: string;
+  source_ref?: string;
+  status: "ok" | "partial" | "unavailable";
+  truncated: boolean;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface InvestigationHypothesis {
+  rank: number;
+  title: string;
+  explanation: string;
+  confidence_band: "low" | "medium" | "high";
+  evidence_status?: "grounded" | "unsupported";
+  supporting_evidence_ids: string[];
+  contradicting_evidence_ids: string[];
+}
+
+export interface InvestigationReport {
+  schema_version: string;
+  advisory_only: boolean;
+  provider: string;
+  model: string;
+  prompt_version: string;
+  summary: string;
+  hypotheses: InvestigationHypothesis[];
+  confidence_band: "low" | "medium" | "high";
+  uncertainty_explanation: string;
+  recommended_verification_steps?: string[];
+  human_remediation_suggestions?: string[];
+  missing_evidence?: string[];
+  limitations?: string[];
+}
+
+export interface Investigation {
+  id: string;
+  organization_id: string;
+  incident_id: string;
+  status: "completed" | "unavailable" | "failed";
+  advisory_only: boolean;
+  provider?: string;
+  model?: string;
+  confidence_band: string;
+  summary?: string;
+  report?: InvestigationReport;
+  error_message?: string;
+  evidence_count: number;
+  package_truncated: boolean;
+  created_at: string;
+}
+
+export interface Postmortem {
+  id: string;
+  organization_id: string;
+  incident_id: string;
+  status: "draft" | "reviewed";
+  advisory_only: boolean;
+  human_review_required: boolean;
+  title: string;
+  impact_summary: string;
+  confirmed_facts: string[];
+  timeline_summary: string[];
+  hypotheses_and_uncertainty: string[];
+  action_items: string[];
+  missing_evidence: string[];
+  limitations: string[];
+  markdown_draft: string;
+  created_at: string;
+}
+
+export interface TopologyGraph {
+  environment?: string;
+  nodes: Array<{
+    service_id: string;
+    slug: string;
+    name: string;
+    environment: string;
+    tier: string;
+  }>;
+  edges: Array<{
+    source_service_id: string;
+    target_service_id: string;
+    environment: string;
+    provenance: "declared" | "observed";
+  }>;
+}
+
+export interface ItemsResponse<T> {
+  items: T[];
+}
