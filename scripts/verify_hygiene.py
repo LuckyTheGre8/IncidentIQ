@@ -19,6 +19,8 @@ def main() -> int:
     link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
     broken: list[str] = []
     for md in sorted(pathlib.Path(".").rglob("*.md")):
+        if any(part in ("node_modules", ".venv", "venv", "dist") for part in md.parts):
+            continue
         if md.name == "AGENTS.md":
             continue
         text = md.read_text(encoding="utf-8")
