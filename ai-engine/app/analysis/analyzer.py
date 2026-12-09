@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pydantic import ValidationError
 
+from app.analysis.grounding import ground_hypotheses
 from app.analysis.prompt_builder import PROMPT_VERSION, build_analysis_prompts
 from app.guardrails import (
     detect_prompt_injection,
@@ -45,6 +46,7 @@ class InvestigationAnalyzer:
             ) from exc
 
         report = sanitize_model_output(report)
+        report = ground_hypotheses(report, redacted_pkg)
 
         extra_notes: list[str] = [
             f"Untrusted input guardrail applied: {w}." for w in guardrail_warnings

@@ -108,6 +108,7 @@ type Hypothesis struct {
 	Title                    string   `json:"title"`
 	Explanation              string   `json:"explanation"`
 	ConfidenceBand           string   `json:"confidence_band"`
+	EvidenceStatus           string   `json:"evidence_status,omitempty"`
 	SupportingEvidenceIDs    []string `json:"supporting_evidence_ids"`
 	ContradictingEvidenceIDs []string `json:"contradicting_evidence_ids"`
 }

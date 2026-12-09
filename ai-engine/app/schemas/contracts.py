@@ -103,6 +103,7 @@ class Hypothesis(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     explanation: str = Field(min_length=1, max_length=2000)
     confidence_band: Literal["low", "medium", "high"]
+    evidence_status: Literal["grounded", "unsupported"] = "grounded"
     supporting_evidence_ids: list[str] = Field(default_factory=list, max_length=20)
     contradicting_evidence_ids: list[str] = Field(default_factory=list, max_length=20)
 
