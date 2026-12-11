@@ -5,6 +5,8 @@ import { StateNotice } from "../components/ui/StateNotice";
 import { LoginPage } from "../features/auth/LoginPage";
 import { RequireAuth } from "../features/auth/RequireAuth";
 import { IncidentsListPage } from "../features/incidents/IncidentsListPage";
+import { OverviewPage } from "../features/overview/OverviewPage";
+import { ServicesPage } from "../features/services/ServicesPage";
 
 function ShellPage({
   title,
@@ -34,12 +36,11 @@ export function AppRoutes() {
       <Route
         path="/overview"
         element={
-          <ShellPage
-            title="Overview"
-            subtitle="Active incidents, affected services, and recent deployments."
-            noticeTitle="Overview workspace ready"
-            noticeMessage="Live overview metrics will load from the control plane."
-          />
+          <RequireAuth>
+            <AppShell>
+              <OverviewPage />
+            </AppShell>
+          </RequireAuth>
         }
       />
       <Route
@@ -66,12 +67,11 @@ export function AppRoutes() {
       <Route
         path="/services"
         element={
-          <ShellPage
-            title="Services"
-            subtitle="Monitored service catalog, ownership, and runbooks."
-            noticeTitle="Service catalog ready"
-            noticeMessage="Services load from /api/v1/services."
-          />
+          <RequireAuth>
+            <AppShell>
+              <ServicesPage />
+            </AppShell>
+          </RequireAuth>
         }
       />
       <Route

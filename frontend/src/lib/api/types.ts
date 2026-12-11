@@ -182,6 +182,7 @@ export interface Postmortem {
 }
 
 export interface TopologyGraph {
+  organization_id?: string;
   environment?: string;
   nodes: Array<{
     service_id: string;
@@ -189,13 +190,58 @@ export interface TopologyGraph {
     name: string;
     environment: string;
     tier: string;
+    owner_team?: string;
   }>;
   edges: Array<{
+    id?: string;
     source_service_id: string;
+    source_slug?: string;
     target_service_id: string;
+    target_slug?: string;
     environment: string;
     provenance: "declared" | "observed";
+    created_at?: string;
   }>;
+}
+
+export interface IncidentAlertRef {
+  alert_event_id: string;
+  fingerprint: string;
+  status: string;
+  severity: string;
+  title: string;
+  source_timestamp: string;
+  linked_at: string;
+}
+
+export interface CorrelationFinding {
+  id: string;
+  correlation_type: string;
+  rule_name: string;
+  reason: string;
+  confidence_label: string;
+  is_causal_proof: boolean;
+  disclaimer?: string;
+  related_service_id?: string;
+  deployment_id?: string;
+}
+
+export interface IncidentDetailResponse {
+  incident: Incident;
+  alerts: IncidentAlertRef[];
+  correlations: CorrelationFinding[];
+}
+
+export interface TimelineEvent {
+  id: string;
+  organization_id: string;
+  incident_id: string;
+  actor_user_id?: string;
+  actor_type: string;
+  event_type: string;
+  summary: string;
+  metadata?: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface ItemsResponse<T> {

@@ -4,11 +4,13 @@ import type {
   Deployment,
   EvidenceItem,
   Incident,
+  IncidentDetailResponse,
   Investigation,
   ItemsResponse,
   MeResponse,
   Postmortem,
   Service,
+  TimelineEvent,
   TopologyGraph,
 } from "./types";
 
@@ -133,9 +135,47 @@ export class ApiClient {
     return this.request<ItemsResponse<Incident>>("/api/v1/incidents");
   }
 
-  getIncident(incidentId: string): Promise<Incident> {
-    return this.request<Incident>(
+  getIncident(incidentId: string): Promise<IncidentDetailResponse> {
+    return this.request<IncidentDetailResponse>(
       `/api/v1/incidents/${encodeURIComponent(incidentId)}`
+    );
+  }
+
+  listIncidentTimeline(incidentId: string): Promise<ItemsResponse<TimelineEvent>> {
+    return this.request<ItemsResponse<TimelineEvent>>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/timeline`
+    );
+  }
+
+  addIncidentComment(incidentId: string, comment: string): Promise<TimelineEvent> {
+    return this.request<TimelineEvent>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/timeline`,
+      { method: "POST", body: JSON.stringify({ comment }) }
+    );
+  }
+
+  transitionIncident(
+    incidentId: string,
+    action: "acknowledge" | "investigate" | "resolve" | "reopen" | "close",
+    note?: string
+  ): Promise<Incident> {
+    return this.request<Incident>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/${action}`,
+      { method: "POST", body: JSON.stringify(note ? { note } : {}) }
+    );
+  }
+
+  correlateIncident(incidentId: string): Promise<ItemsResponse<unknown>> {
+    return this.request<ItemsResponse<unknown>>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/correlate`,
+      { method: "POST", body: JSON.stringify({}) }
+    );
+  }
+
+  collectIncidentEvidence(incidentId: string): Promise<unknown> {
+    return this.request<unknown>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/evidence`,
+      { method: "POST", body: JSON.stringify({}) }
     );
   }
 
