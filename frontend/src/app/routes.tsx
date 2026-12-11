@@ -8,6 +8,7 @@ import { IncidentDetailPage } from "../features/incidents/IncidentDetailPage";
 import { IncidentsListPage } from "../features/incidents/IncidentsListPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
 import { ServicesPage } from "../features/services/ServicesPage";
+import { TopologyPage } from "../features/topology/TopologyPage";
 
 function ShellPage({
   title,
@@ -77,12 +78,11 @@ export function AppRoutes() {
       <Route
         path="/topology"
         element={
-          <ShellPage
-            title="Topology"
-            subtitle="Service dependency graph with declared and observed edges."
-            noticeTitle="Topology view ready"
-            noticeMessage="Topology edges load from /api/v1/topology."
-          />
+          <RequireAuth>
+            <AppShell>
+              <TopologyPage />
+            </AppShell>
+          </RequireAuth>
         }
       />
       <Route

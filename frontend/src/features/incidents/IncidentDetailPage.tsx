@@ -8,9 +8,12 @@ import { ApiError } from "../../lib/api/client";
 import type {
   EvidenceItem,
   IncidentDetailResponse,
+  Investigation,
+  Postmortem,
   TimelineEvent,
 } from "../../lib/api/types";
 import { useAuth } from "../auth/AuthContext";
+import { AIInvestigationPanel } from "./AIInvestigationPanel";
 import { EvidencePanel } from "./EvidencePanel";
 import { TimelinePanel } from "./TimelinePanel";
 
@@ -25,6 +28,8 @@ export function IncidentDetailPage() {
   const [detail, setDetail] = useState<IncidentDetailResponse | null>(null);
   const [timeline, setTimeline] = useState<TimelineEvent[]>([]);
   const [evidenceItems, setEvidenceItems] = useState<EvidenceItem[]>([]);
+  const [investigations, setInvestigations] = useState<Investigation[]>([]);
+  const [postmortems, setPostmortems] = useState<Postmortem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<ApiError | Error | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -37,14 +42,18 @@ export function IncidentDetailPage() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [incRes, tlRes, evRes] = await Promise.all([
+      const [incRes, tlRes, evRes, invRes, pmRes] = await Promise.all([
         client.getIncident(incidentId),
         client.listIncidentTimeline(incidentId),
         client.listIncidentEvidence(incidentId),
+        client.listInvestigations(incidentId).catch(() => ({ items: [] as Investigation[] })),
+        client.listPostmortems(incidentId).catch(() => ({ items: [] as Postmortem[] })),
       ]);
       setDetail(incRes);
       setTimeline(tlRes.items ?? []);
       setEvidenceItems(evRes.items ?? []);
+      setInvestigations(invRes.items ?? []);
+      setPostmortems(pmRes.items ?? []);
     } catch (err) {
       setLoadError(
         err instanceof Error ? err : new Error("Failed to load incident detail")
@@ -102,6 +111,39 @@ export function IncidentDetailPage() {
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "Failed to run correlation"
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleRunAIInvestigation() {
+    if (!incidentId) return;
+    setBusyAction("investigate-ai");
+    setActionError(null);
+    try {
+      await client.runInvestigation(incidentId);
+      await load();
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to run AI investigation"
+      );
+      await load();
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleDraftPostmortem() {
+    if (!incidentId) return;
+    setBusyAction("draft-pm");
+    setActionError(null);
+    try {
+      await client.draftPostmortem(incidentId);
+      await load();
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to draft postmortem"
       );
     } finally {
       setBusyAction(null);
@@ -360,6 +402,15 @@ export function IncidentDetailPage() {
           canWrite={canWrite}
           collecting={busyAction === "collect"}
           onCollect={() => void handleCollectEvidence()}
+        />
+
+        <AIInvestigationPanel
+          investigations={investigations}
+          postmortems={postmortems}
+          canWrite={canWrite}
+          busyAction={busyAction}
+          onRunInvestigation={() => void handleRunAIInvestigation()}
+          onDraftPostmortem={() => void handleDraftPostmortem()}
         />
 
         <TimelinePanel
