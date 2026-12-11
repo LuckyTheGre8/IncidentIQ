@@ -4,6 +4,7 @@ import { PageHeader } from "../components/ui/PageHeader";
 import { StateNotice } from "../components/ui/StateNotice";
 import { LoginPage } from "../features/auth/LoginPage";
 import { RequireAuth } from "../features/auth/RequireAuth";
+import { IncidentDetailPage } from "../features/incidents/IncidentDetailPage";
 import { IncidentsListPage } from "../features/incidents/IncidentsListPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
 import { ServicesPage } from "../features/services/ServicesPage";
@@ -56,12 +57,11 @@ export function AppRoutes() {
       <Route
         path="/incidents/:incidentId"
         element={
-          <ShellPage
-            title="Incident Detail"
-            subtitle="Timeline, alerts, evidence panels, and advisory AI investigations."
-            noticeTitle="Incident detail ready"
-            noticeMessage="Select an incident to inspect correlated evidence and AI hypotheses."
-          />
+          <RequireAuth>
+            <AppShell>
+              <IncidentDetailPage />
+            </AppShell>
+          </RequireAuth>
         }
       />
       <Route
