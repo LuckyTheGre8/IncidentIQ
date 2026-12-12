@@ -1,0 +1,41 @@
+{
+  "environment_policy": "demo_and_test_only",
+  "scenarios": [
+    {
+      "id": "http_5xx_spike",
+      "name": "Deterministic HTTP 500 Error Spike",
+      "trigger": "POST /_lab/faults on checkout-api with http_500_rate=1.0, ttl_seconds=30",
+      "expected_detection_rule": "DemoHighHTTPErrorRate",
+      "expected_evidence_sources": ["prometheus", "loki", "tempo"],
+      "bounds": { "max_ttl_seconds": 60 },
+      "recovery_procedure": "DELETE /_lab/faults on checkout-api and confirm /api/checkout returns 201."
+    },
+    {
+      "id": "service_crash_unavailable",
+      "name": "Downstream Service Crash / Unavailability",
+      "trigger": "POST /_lab/faults on orders-service with simulated_crash=true, ttl_seconds=30",
+      "expected_detection_rule": "DemoServiceDown",
+      "expected_evidence_sources": ["prometheus", "loki", "tempo"],
+      "bounds": { "max_ttl_seconds": 60 },
+      "recovery_procedure": "DELETE /_lab/faults on orders-service and confirm checkout-api /readyz returns 200."
+    },
+    {
+      "id": "high_latency_p99",
+      "name": "Bounded Request Latency Spike",
+      "trigger": "POST /_lab/faults on orders-service with latency_ms=250, ttl_seconds=30",
+      "expected_detection_rule": "DemoHighHTTPLatencyP95",
+      "expected_evidence_sources": ["prometheus", "tempo"],
+      "bounds": { "max_latency_ms": 5000, "max_ttl_seconds": 60 },
+      "recovery_procedure": "DELETE /_lab/faults on orders-service."
+    },
+    {
+      "id": "resource_cpu_memory_stress",
+      "name": "Bounded CPU and Heap Memory Stress",
+      "trigger": "POST /_lab/faults on checkout-api with cpu_duration_sec=2, memory_mb=16, ttl_seconds=15",
+      "expected_detection_rule": "DemoHighHeapMemorySaturation",
+      "expected_evidence_sources": ["prometheus", "loki"],
+      "bounds": { "max_cpu_duration_sec": 10, "max_memory_mb": 64, "max_ttl_seconds": 60 },
+      "recovery_procedure": "DELETE /_lab/faults (or allow TTL expiration to free memory and stop CPU work)."
+    }
+  ]
+}
