@@ -1,0 +1,124 @@
+name: IncidentIQ Full CI & Security Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ["v*", "checkpoint-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene-and-manifests:
+    name: Repo hygiene, observability, alerting, and deployment checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python3 scripts/verify_hygiene.py
+          python3 scripts/verify_deploy.py
+          python3 scripts/verify_observability.py
+          python3 scripts/verify_alerting.py
+
+  ai-engine:
+    name: Python AI engine tests & dependency audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" pip-audit
+          pytest -v
+          pip-audit --strict
+
+  frontend:
+    name: Frontend typecheck, unit/E2E tests, build, & npm audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+          npm audit --audit-level=high
+
+  backend-and-demo:
+    name: Go backend, demo, lint, govulncheck, & Postgres integration tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+      - name: Lint Backend
+        uses: golangci/golangci-lint-action@v6
+        with:
+          working-directory: backend
+          args: --build-tags=integration ./...
+      - name: Backend vet, vulncheck, unit & integration tests
+        working-directory: backend
+        env:
+          TEST_DATABASE_URL: postgres://postgres:ci_test_password@127.0.0.1:5432/postgres?sslmode=disable
+        run: |
+          go vet -tags=integration ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+          go test -race -count=1 ./...
+          go test -tags=integration -race -count=1 -v ./tests/integration/...
+      - name: Demo lab & telemetry contract tests
+        working-directory: demo
+        run: |
+          go vet ./...
+          go test -race -count=1 -v ./...
+          go build ./...
+
+  container-builds:
+    name: Multi-stage Docker image builds
+    needs: [hygiene-and-manifests, ai-engine, frontend, backend-and-demo]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [backend, ai-engine, frontend, demo]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/${{ matrix.target }}.Dockerfile
+          push: false
+          load: true
+          tags: incidentiq-${{ matrix.target }}:ci

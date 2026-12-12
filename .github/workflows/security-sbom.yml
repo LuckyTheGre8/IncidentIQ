@@ -1,0 +1,41 @@
+name: Security Scan & SBOM Generation
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * 1"
+  push:
+    tags: ["v*", "checkpoint-*"]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  sbom-and-trivy:
+    name: Generate CycloneDX SBOM & run Trivy vulnerability scans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate reproducible project SBOM
+        run: |
+          mkdir -p artifacts/sbom
+          python3 scripts/generate_sbom.py --output artifacts/sbom/incidentiq.cdx.json
+
+      - name: Run Trivy filesystem vulnerability & misconfig scan
+        uses: aquasecurity/trivy-action@0.29.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: incidentiq-sbom
+          path: artifacts/sbom/incidentiq.cdx.json
