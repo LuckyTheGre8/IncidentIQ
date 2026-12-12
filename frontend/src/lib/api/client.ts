@@ -9,6 +9,7 @@ import type {
   ItemsResponse,
   MeResponse,
   Postmortem,
+  ReliabilityReport,
   Service,
   TimelineEvent,
   TopologyGraph,
@@ -224,6 +225,12 @@ export class ApiClient {
     return this.request<Postmortem>(
       `/api/v1/incidents/${encodeURIComponent(incidentId)}/postmortems/draft`,
       { method: "POST", body: JSON.stringify({}) }
+    );
+  }
+
+  getReliabilityReport(windowDays = 30): Promise<ReliabilityReport> {
+    return this.request<ReliabilityReport>(
+      `/api/v1/analytics/reliability?window_days=${encodeURIComponent(String(windowDays))}`
     );
   }
 }

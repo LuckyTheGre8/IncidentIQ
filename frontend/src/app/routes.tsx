@@ -7,6 +7,7 @@ import { RequireAuth } from "../features/auth/RequireAuth";
 import { IncidentDetailPage } from "../features/incidents/IncidentDetailPage";
 import { IncidentsListPage } from "../features/incidents/IncidentsListPage";
 import { OverviewPage } from "../features/overview/OverviewPage";
+import { ReliabilityPage } from "../features/reliability/ReliabilityPage";
 import { ServicesPage } from "../features/services/ServicesPage";
 import { TopologyPage } from "../features/topology/TopologyPage";
 
@@ -88,12 +89,11 @@ export function AppRoutes() {
       <Route
         path="/reliability"
         element={
-          <ShellPage
-            title="Reliability"
-            subtitle="SLO compliance, error budgets, and MTTD/MTTA/MTTR analytics."
-            noticeTitle="Reliability analytics"
-            noticeMessage="SLI/SLO definitions and analytics are scheduled in CP-18."
-          />
+          <RequireAuth>
+            <AppShell>
+              <ReliabilityPage />
+            </AppShell>
+          </RequireAuth>
         }
       />
       <Route

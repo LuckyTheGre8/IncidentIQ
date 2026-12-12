@@ -244,6 +244,69 @@ export interface TimelineEvent {
   created_at: string;
 }
 
+export interface SLOComplianceReport {
+  definition_id: string;
+  service_id: string;
+  name: string;
+  sli_type: "availability" | "latency_p99" | "incident_free_time";
+  window_start: string;
+  window_end: string;
+  window_days: number;
+  target_percent: number;
+  observed_percent?: number;
+  error_budget_minutes: number;
+  error_budget_remaining_minutes?: number;
+  error_budget_consumed_percent?: number;
+  burn_rate?: number;
+  outage_minutes?: number;
+  data_status: "ok" | "partial" | "insufficient_data";
+  formula: string;
+  timestamp_source: string;
+  exclusions_applied: string[];
+  limitations: string[];
+}
+
+export interface LifecycleMetrics {
+  total_incidents: number;
+  active_incidents: number;
+  resolved_or_closed_incidents: number;
+  mttd_seconds?: number;
+  mtta_seconds?: number;
+  mttr_seconds?: number;
+  mttd_sample_count: number;
+  mtta_sample_count: number;
+  mttr_sample_count: number;
+  missing_alert_source_count: number;
+  excluded_skew_count: number;
+  formulas: Record<string, string>;
+  timestamp_sources: Record<string, string>;
+}
+
+export interface ReliabilityReport {
+  organization_id: string;
+  window_start: string;
+  window_end: string;
+  window_days: number;
+  lifecycle: LifecycleMetrics;
+  by_severity: Record<string, number>;
+  daily_trend: Array<{
+    date: string;
+    total_count: number;
+    critical_or_high_count: number;
+  }>;
+  by_service: Array<{
+    service_id: string;
+    service_slug: string;
+    service_name: string;
+    incident_count: number;
+    active_count: number;
+    mtta_seconds?: number;
+    mttr_seconds?: number;
+  }>;
+  slo_compliance: SLOComplianceReport[];
+  limitations: string[];
+}
+
 export interface ItemsResponse<T> {
   items: T[];
 }

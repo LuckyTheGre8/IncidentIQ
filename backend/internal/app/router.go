@@ -13,6 +13,7 @@ import (
 
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/ai"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/alerts"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/analytics"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/auth"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/correlation"
@@ -71,6 +72,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var notifDispatcher *notifications.Dispatcher
 	var sloRepo *slo.Repository
 	var sloSvc *slo.Service
+	var analyticsRepo *analytics.Repository
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -119,6 +121,7 @@ func NewHandler(deps Dependencies) http.Handler {
 		notifDispatcher = notifications.NewDispatcher(deps.Pool, notifRepo, incRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter)
 		sloRepo = slo.NewRepository(deps.Pool, svcRepo)
 		sloSvc = slo.NewService(deps.Pool, sloRepo)
+		analyticsRepo = analytics.NewRepository(deps.Pool, svcRepo, sloSvc)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -230,6 +233,7 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("GET /api/v1/slos", orgPerm(auth.PermRead, http.HandlerFunc(handleListSLOs(sloRepo, sloSvc))))
 			mux.Handle("POST /api/v1/slos", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateSLO(sloRepo, auditRepo))))
 			mux.Handle("GET /api/v1/slos/{sloID}/compliance", orgPerm(auth.PermRead, http.HandlerFunc(handleGetSLOCompliance(sloSvc))))
+			mux.Handle("GET /api/v1/analytics/reliability", orgPerm(auth.PermRead, http.HandlerFunc(handleGetReliabilityReport(analyticsRepo))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -1897,6 +1901,40 @@ func handleGetSLOCompliance(svc *slo.Service) http.HandlerFunc {
 				return
 			}
 			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to evaluate slo compliance")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, rep)
+	}
+}
+
+func handleGetReliabilityReport(repo *analytics.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "analytics repository unavailable")
+			return
+		}
+		windowDays := 30
+		if rawDays := strings.TrimSpace(r.URL.Query().Get("window_days")); rawDays != "" {
+			parsed, err := strconv.Atoi(rawDays)
+			if err != nil || parsed < 1 || parsed > 90 {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "window_days must be between 1 and 90")
+				return
+			}
+			windowDays = parsed
+		}
+		var svcID *uuid.UUID
+		if rawSvc := strings.TrimSpace(r.URL.Query().Get("service_id")); rawSvc != "" {
+			parsed, err := uuid.Parse(rawSvc)
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			svcID = &parsed
+		}
+		rep, err := repo.BuildReliabilityReport(r.Context(), tc.OrganizationID, windowDays, svcID, time.Now().UTC())
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to build reliability report")
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusOK, rep)
