@@ -195,6 +195,9 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("GET /api/v1/alerts", orgPerm(auth.PermRead, http.HandlerFunc(handleListAlerts(alertsRepo))))
 			mux.Handle("GET /api/v1/alerts/maintenance-windows", orgPerm(auth.PermRead, http.HandlerFunc(handleListMaintenanceWindows(suppressionSvc))))
 			mux.Handle("POST /api/v1/alerts/maintenance-windows", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateMaintenanceWindow(suppressionSvc, auditRepo))))
+			mux.Handle("GET /api/v1/alerts/inhibitions", orgPerm(auth.PermRead, http.HandlerFunc(handleListInhibitionRules(suppressionSvc))))
+			mux.Handle("POST /api/v1/alerts/inhibitions", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateInhibitionRule(suppressionSvc, auditRepo))))
+			mux.Handle("GET /api/v1/alerts/noise", orgPerm(auth.PermRead, http.HandlerFunc(handleGetNoiseAnalytics(suppressionSvc))))
 
 			mux.Handle("GET /api/v1/services", orgPerm(auth.PermRead, http.HandlerFunc(handleListServices(svcRepo))))
 			mux.Handle("POST /api/v1/services", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateService(svcRepo, auditRepo))))
@@ -2033,5 +2036,89 @@ func handleCreateMaintenanceWindow(svc *alerts.SuppressionService, auditRepo *au
 			})
 		}
 		httpserver.WriteJSON(w, http.StatusCreated, win)
+	}
+}
+
+func handleListInhibitionRules(svc *alerts.SuppressionService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "suppression service unavailable")
+			return
+		}
+		items, err := svc.ListInhibitionRules(r.Context(), tc.OrganizationID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list inhibition rules")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleCreateInhibitionRule(svc *alerts.SuppressionService, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		Name                  string            `json:"name"`
+		SourceMatchLabels     map[string]string `json:"source_match_labels"`
+		TargetMatchLabels     map[string]string `json:"target_match_labels"`
+		EqualLabels           []string          `json:"equal_labels"`
+		AllowCriticalOverride bool              `json:"allow_critical_override"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "suppression service unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		rule, err := svc.CreateInhibitionRule(r.Context(), tc.OrganizationID, tc.UserID, alerts.CreateInhibitionRuleParams{
+			Name:                  body.Name,
+			SourceMatchLabels:     body.SourceMatchLabels,
+			TargetMatchLabels:     body.TargetMatchLabels,
+			EqualLabels:           body.EqualLabels,
+			AllowCriticalOverride: body.AllowCriticalOverride,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, alerts.ErrInvalidSuppression):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			case errors.Is(err, database.ErrConflict):
+				httpserver.WriteError(w, r, http.StatusConflict, "conflict", "inhibition rule name already exists")
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create inhibition rule")
+			}
+			return
+		}
+		if auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "alert.inhibition_rule_created",
+				ResourceType:   "alert_inhibition_rule",
+				ResourceID:     rule.ID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+			})
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, rule)
+	}
+}
+
+func handleGetNoiseAnalytics(svc *alerts.SuppressionService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "suppression service unavailable")
+			return
+		}
+		rep, err := svc.ComputeNoiseAnalytics(r.Context(), tc.OrganizationID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to compute alert noise analytics")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, rep)
 	}
 }

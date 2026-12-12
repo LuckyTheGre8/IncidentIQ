@@ -238,7 +238,7 @@ func (s *SuppressionService) EvaluateSuppression(ctx context.Context, ev AlertEv
 		return true, &sup, nil
 	}
 
-	return false, nil, nil
+	return s.evaluateInhibitionForEvent(ctx, ev)
 }
 
 func (s *SuppressionService) recordSuppression(
