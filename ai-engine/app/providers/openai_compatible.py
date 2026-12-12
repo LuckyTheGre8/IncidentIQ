@@ -9,9 +9,11 @@ import httpx
 from app.providers.base import (
     InvalidModelOutputError,
     ModelProvider,
+    ProviderHealthStatus,
     ProviderTimeoutError,
     ProviderUnavailableError,
     RawModelResult,
+    is_local_url,
 )
 from app.schemas.contracts import EvidencePackage
 
@@ -136,4 +138,53 @@ class OpenAICompatibleProvider(ModelProvider):
             model=self.model_name,
             raw_text=cleaned,
             parsed_payload=parsed,
+        )
+
+    async def check_health(self) -> ProviderHealthStatus:
+        local = is_local_url(self.base_url)
+        headers: dict[str, str] = {}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        probe_timeout = min(self.timeout_seconds, 5.0)
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(probe_timeout),
+                transport=self._transport,
+            ) as client:
+                response = await client.get(f"{self.base_url}/models", headers=headers)
+        except httpx.TimeoutException:
+            return ProviderHealthStatus(
+                provider=self.provider_name,
+                model=self.model_name,
+                status="unavailable",
+                reachable=False,
+                local_only=local,
+                detail="provider health probe timed out",
+            )
+        except httpx.HTTPError:
+            return ProviderHealthStatus(
+                provider=self.provider_name,
+                model=self.model_name,
+                status="unavailable",
+                reachable=False,
+                local_only=local,
+                detail="provider endpoint connection failed",
+            )
+
+        if 200 <= response.status_code < 300:
+            return ProviderHealthStatus(
+                provider=self.provider_name,
+                model=self.model_name,
+                status="ok",
+                reachable=True,
+                local_only=local,
+                detail=f"provider responded HTTP {response.status_code}",
+            )
+        return ProviderHealthStatus(
+            provider=self.provider_name,
+            model=self.model_name,
+            status="degraded",
+            reachable=response.status_code < 500,
+            local_only=local,
+            detail=f"provider health probe returned HTTP {response.status_code}",
         )

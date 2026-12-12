@@ -266,3 +266,56 @@ func (c *Client) DraftPostmortem(ctx context.Context, reqPayload PostmortemDraft
 	}
 	return draft, nil
 }
+
+// ProviderHealth summarizes live AI provider availability without exposing API keys.
+type ProviderHealth struct {
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Status    string `json:"status"`
+	Reachable bool   `json:"reachable"`
+	LocalOnly bool   `json:"local_only"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// ProviderHealth queries GET /api/v1/providers/health on the AI investigation service.
+func (c *Client) ProviderHealth(ctx context.Context) (ProviderHealth, error) {
+	if c == nil || c.baseURL == "" {
+		return ProviderHealth{
+			Provider:  "unconfigured",
+			Status:    "unconfigured",
+			Reachable: false,
+			LocalOnly: true,
+			Detail:    "AI_ENGINE_URL is not configured",
+		}, fmt.Errorf("%w: AI_ENGINE_URL is not configured", ErrAIUnavailable)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/providers/health", nil)
+	if err != nil {
+		return ProviderHealth{}, fmt.Errorf("build provider health request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return ProviderHealth{
+			Provider:  "unknown",
+			Status:    "unavailable",
+			Reachable: false,
+			Detail:    "AI investigation engine unreachable",
+		}, fmt.Errorf("%w: %v", ErrAIUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return ProviderHealth{}, fmt.Errorf("%w: read health response: %v", ErrAIUnavailable, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ProviderHealth{}, fmt.Errorf("%w: status %d", ErrAIUnavailable, resp.StatusCode)
+	}
+	var out ProviderHealth
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return ProviderHealth{}, fmt.Errorf("%w: decode provider health: %v", ErrAIInvalidOutput, err)
+	}
+	return out, nil
+}

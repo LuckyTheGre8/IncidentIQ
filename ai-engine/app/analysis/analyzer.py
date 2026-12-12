@@ -20,6 +20,10 @@ class InvestigationAnalyzer:
     def __init__(self, provider: ModelProvider) -> None:
         self._provider = provider
 
+    @property
+    def provider(self) -> ModelProvider:
+        return self._provider
+
     async def investigate(self, package: EvidencePackage) -> InvestigationReport:
         sanitized_pkg, guardrail_warnings = sanitize_evidence_package(package)
         redacted_pkg, did_redact = redact_evidence_package(sanitized_pkg)

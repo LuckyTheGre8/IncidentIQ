@@ -51,7 +51,7 @@ class AISettings:
     def validate(self) -> None:
         if self.port < 1 or self.port > 65535:
             raise ValueError(f"AI_ENGINE_PORT out of range: {self.port}")
-        if self.provider not in {"mock", "openai_compatible"}:
+        if self.provider not in {"mock", "openai_compatible", "anthropic_compatible"}:
             raise ValueError(f"Unsupported AI_PROVIDER: {self.provider!r}")
         parsed = urlparse(self.llm_base_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:

@@ -8,8 +8,10 @@ from app.analysis import generate_postmortem_draft
 from app.config import AISettings
 from app.providers.base import (
     InvalidModelOutputError,
+    ProviderHealthStatus,
     ProviderTimeoutError,
     ProviderUnavailableError,
+    is_local_url,
 )
 from app.schemas.contracts import (
     EvidencePackage,
@@ -35,6 +37,21 @@ def create_router(settings: AISettings, analyzer=None) -> APIRouter:
             "model": settings.llm_model,
             "schema_version": SCHEMA_VERSION,
         }
+
+    @router.get("/api/v1/providers/health")
+    async def provider_health() -> dict[str, object]:
+        provider = getattr(analyzer, "provider", None) if analyzer is not None else None
+        if provider is None:
+            return ProviderHealthStatus(
+                provider=settings.provider,
+                model=settings.llm_model,
+                status="uninitialized",
+                reachable=False,
+                local_only=(settings.provider == "mock" or is_local_url(settings.llm_base_url)),
+                detail="provider analyzer is not initialized",
+            ).to_dict()
+        health_status = await provider.check_health()
+        return health_status.to_dict()
 
     @router.post("/api/v1/investigate", response_model=InvestigationReport)
     async def investigate(request: Request) -> InvestigationReport:
