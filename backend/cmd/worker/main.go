@@ -27,6 +27,7 @@ type alertIncidentBridge struct {
 	grouping   *incidents.GroupingService
 	correlator *correlation.Correlator
 	svcRepo    *services.Repository
+	dispatcher *notifications.Dispatcher
 	groupCfg   incidents.GroupingConfig
 }
 
@@ -62,6 +63,13 @@ func (b alertIncidentBridge) HandleProcessedAlertEvent(ctx context.Context, ev a
 		}
 		if _, topoErr := b.correlator.CorrelateAll(ctx, ev.OrganizationID, res.IncidentID); topoErr != nil {
 			return topoErr
+		}
+		if b.dispatcher != nil {
+			slug := ""
+			if svc != nil {
+				slug = svc.Slug
+			}
+			_, _ = b.dispatcher.EvaluateEscalationsForIncident(ctx, ev.OrganizationID, res.IncidentID, slug)
 		}
 	}
 	return nil
@@ -101,22 +109,6 @@ func main() {
 	groupCfg := incidents.DefaultGroupingConfig()
 	groupingSvc := incidents.NewGroupingService(pool, incidentsRepo, auditRepo, groupCfg, logger)
 	correlator := correlation.NewCorrelator(pool, incidentsRepo, svcRepo, topoBuilder, correlation.NewDeploymentLookup(depRepo), logger)
-	processor := alerts.NewOutboxProcessor(alertsRepo, jobsRepo, auditRepo, alertIncidentBridge{
-		grouping:   groupingSvc,
-		correlator: correlator,
-		svcRepo:    svcRepo,
-		groupCfg:   groupCfg,
-	}, logger)
-
-	worker := jobs.NewWorker(jobsRepo, jobs.WorkerConfig{
-		BatchSize:      20,
-		PollInterval:   500 * time.Millisecond,
-		LeaseDuration:  30 * time.Second,
-		JobTimeout:     15 * time.Second,
-		RetryBaseDelay: time.Second,
-		RetryMaxDelay:  60 * time.Second,
-		RetryJitter:    0.2,
-	}, logger)
 	var secretBox *notifications.SecretBox
 	if cfg.NotificationSecretKey.Value() != "" {
 		if sb, sbErr := notifications.NewSecretBox(cfg.NotificationSecretKey.Value()); sbErr == nil {
@@ -133,6 +125,23 @@ func main() {
 	}, nil)
 	slackAdapter := notifications.NewSlackAdapter(10 * time.Second)
 	notifDispatcher := notifications.NewDispatcher(pool, notifRepo, incidentsRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter)
+	processor := alerts.NewOutboxProcessor(alertsRepo, jobsRepo, auditRepo, alertIncidentBridge{
+		grouping:   groupingSvc,
+		correlator: correlator,
+		svcRepo:    svcRepo,
+		dispatcher: notifDispatcher,
+		groupCfg:   groupCfg,
+	}, logger)
+
+	worker := jobs.NewWorker(jobsRepo, jobs.WorkerConfig{
+		BatchSize:      20,
+		PollInterval:   500 * time.Millisecond,
+		LeaseDuration:  30 * time.Second,
+		JobTimeout:     15 * time.Second,
+		RetryBaseDelay: time.Second,
+		RetryMaxDelay:  60 * time.Second,
+		RetryJitter:    0.2,
+	}, logger)
 
 	worker.RegisterHandler(alerts.JobTypeProcessAlertEvent, processor.ProcessJob)
 	worker.RegisterHandler(notifications.JobTypeDeliverNotification, notifDispatcher.ProcessJob)

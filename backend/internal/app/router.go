@@ -218,6 +218,10 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("GET /api/v1/notifications/deliveries", orgPerm(auth.PermRead, http.HandlerFunc(handleListNotificationDeliveries(notifRepo))))
 			mux.Handle("POST /api/v1/notifications/deliveries/{deliveryID}/retry", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleRetryNotificationDelivery(notifDispatcher))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/notify", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleNotifyIncident(notifDispatcher))))
+			mux.Handle("GET /api/v1/escalations", orgPerm(auth.PermRead, http.HandlerFunc(handleListEscalationPolicies(notifRepo))))
+			mux.Handle("POST /api/v1/escalations", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleCreateEscalationPolicy(notifRepo, auditRepo))))
+			mux.Handle("GET /api/v1/notifications/preferences", orgPerm(auth.PermRead, http.HandlerFunc(handleListNotificationPreferences(notifRepo))))
+			mux.Handle("PUT /api/v1/notifications/preferences", orgPerm(auth.PermRead, http.HandlerFunc(handleUpsertNotificationPreference(notifRepo))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -1635,5 +1639,130 @@ func handleNotifyIncident(dispatcher *notifications.Dispatcher) http.HandlerFunc
 			statusCode = http.StatusOK
 		}
 		httpserver.WriteJSON(w, statusCode, delivery)
+	}
+}
+
+func handleListEscalationPolicies(repo *notifications.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notifications repository unavailable")
+			return
+		}
+		items, err := repo.ListEscalationPolicies(r.Context(), tc.OrganizationID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list escalation policies")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleCreateEscalationPolicy(repo *notifications.Repository, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		Name          string `json:"name"`
+		MinSeverity   string `json:"min_severity"`
+		DelayMinutes  int    `json:"delay_minutes"`
+		DestinationID string `json:"destination_id"`
+		Enabled       *bool  `json:"enabled"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notifications repository unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		destID, err := uuid.Parse(strings.TrimSpace(body.DestinationID))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "valid destination_id is required")
+			return
+		}
+		policy, err := repo.CreateEscalationPolicy(r.Context(), tc.OrganizationID, notifications.CreateEscalationPolicyParams{
+			Name:          body.Name,
+			MinSeverity:   body.MinSeverity,
+			DelayMinutes:  body.DelayMinutes,
+			DestinationID: destID,
+			Enabled:       body.Enabled,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "destination not found")
+			case errors.Is(err, notifications.ErrInvalidTarget):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			case errors.Is(err, database.ErrConflict):
+				httpserver.WriteError(w, r, http.StatusConflict, "conflict", "escalation policy name already exists")
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create escalation policy")
+			}
+			return
+		}
+		if auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "escalation.policy_created",
+				ResourceType:   "escalation_policy",
+				ResourceID:     policy.ID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+				Metadata: map[string]any{
+					"min_severity":  policy.MinSeverity,
+					"delay_minutes": policy.DelayMinutes,
+				},
+			})
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, policy)
+	}
+}
+
+func handleListNotificationPreferences(repo *notifications.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notifications repository unavailable")
+			return
+		}
+		items, err := repo.ListUserPreferences(r.Context(), tc.OrganizationID, tc.UserID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list notification preferences")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleUpsertNotificationPreference(repo *notifications.Repository) http.HandlerFunc {
+	type reqBody struct {
+		EventType string `json:"event_type"`
+		Channel   string `json:"channel"`
+		Enabled   bool   `json:"enabled"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notifications repository unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		pref, err := repo.UpsertPreference(r.Context(), tc.OrganizationID, tc.UserID, body.EventType, body.Channel, body.Enabled)
+		if err != nil {
+			switch {
+			case errors.Is(err, notifications.ErrInvalidChannel), errors.Is(err, notifications.ErrInvalidTarget):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to save notification preference")
+			}
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, pref)
 	}
 }
