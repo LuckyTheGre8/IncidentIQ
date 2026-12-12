@@ -32,7 +32,7 @@ func NewServer(store Store, rt *telemetry.Runtime) http.Handler {
 
 // NewServerWithLab constructs an instrumented orders-service handler with optional safety-gated Failure Lab middleware.
 func NewServerWithLab(store Store, rt *telemetry.Runtime, fc *lab.FaultController) http.Handler {
-	s := &Server{store: store, rt: rt}
+	s := &Server{store: NewFaultInjectedStore(store, fc), rt: rt}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)

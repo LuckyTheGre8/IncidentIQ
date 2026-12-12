@@ -36,6 +36,15 @@
       "expected_evidence_sources": ["prometheus", "loki"],
       "bounds": { "max_cpu_duration_sec": 10, "max_memory_mb": 64, "max_ttl_seconds": 60 },
       "recovery_procedure": "DELETE /_lab/faults (or allow TTL expiration to free memory and stop CPU work)."
+    },
+    {
+      "id": "database_dependency_failure",
+      "name": "Database Dependency Outage and Recovery",
+      "trigger": "POST /_lab/faults on orders-service with db_failure_mode=unavailable, ttl_seconds=30",
+      "expected_detection_rule": "DemoHighHTTPErrorRate",
+      "expected_evidence_sources": ["prometheus", "loki", "tempo"],
+      "bounds": { "max_ttl_seconds": 60 },
+      "recovery_procedure": "DELETE /_lab/faults on orders-service and confirm /readyz returns 200."
     }
   ]
 }

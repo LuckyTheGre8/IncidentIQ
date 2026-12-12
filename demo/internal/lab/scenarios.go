@@ -140,3 +140,25 @@ func ResourceStressScenario() ScenarioSpec {
 		},
 	}
 }
+
+// DatabaseDependencyFailureScenario injects orders-service DB failures causing readiness and checkout failures.
+func DatabaseDependencyFailureScenario() ScenarioSpec {
+	return ScenarioSpec{
+		ID:                      "database_dependency_failure",
+		Name:                    "Database Dependency Outage and Recovery",
+		Description:             "Simulates database unavailability inside orders-service causing /readyz 503 and upstream checkout 502 errors.",
+		ExpectedDetectionRule:   "DemoHighHTTPErrorRate",
+		ExpectedIncidentSummary: "orders-service database ping/write errors cascade into checkout-api failures.",
+		ExpectedEvidenceSources: []string{"prometheus", "loki", "tempo"},
+		RecoveryProcedure:       "DELETE /_lab/faults on orders-service and verify /readyz on both orders-service and checkout-api returns 200.",
+		Trigger: func(ctx context.Context, targets DemoTargets, client *http.Client) error {
+			return applyFault(ctx, client, targets.OrdersBaseURL, FaultSpec{
+				DBFailureMode: "unavailable",
+				TTLSeconds:    30,
+			})
+		},
+		Recover: func(ctx context.Context, targets DemoTargets, client *http.Client) error {
+			return clearFault(ctx, client, targets.OrdersBaseURL)
+		},
+	}
+}

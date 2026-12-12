@@ -25,6 +25,7 @@ func main() {
 		lab.ServiceCrashScenario(),
 		lab.HighLatencyScenario(250),
 		lab.ResourceStressScenario(),
+		lab.DatabaseDependencyFailureScenario(),
 	}
 
 	if *listOnly {
