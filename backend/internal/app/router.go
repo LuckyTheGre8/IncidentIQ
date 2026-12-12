@@ -224,6 +224,9 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/incidents/{incidentID}/close", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleIncidentTextAction(incWorkflow, "failed to close incident", (*incidents.WorkflowService).Close))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}/timeline", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentTimeline(incWorkflow))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/timeline", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleAddIncidentComment(incWorkflow))))
+			mux.Handle("GET /api/v1/incidents/{incidentID}/action-items", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentActionItems(incWorkflow))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/action-items", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncidentActionItem(incWorkflow))))
+			mux.Handle("PATCH /api/v1/incidents/{incidentID}/action-items/{itemID}", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleUpdateIncidentActionItem(incWorkflow))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}/evidence", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncidentEvidence(evidenceSvc))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/evidence", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCollectIncidentEvidence(evidenceSvc))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/investigations", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleRunIncidentInvestigation(aiSvc))))
@@ -2233,5 +2236,174 @@ func handleCreateIncidentFromTemplate(wf *incidents.WorkflowService) http.Handle
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusCreated, inc)
+	}
+}
+
+func handleListIncidentActionItems(wf *incidents.WorkflowService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		incID, err := uuid.Parse(r.PathValue("incidentID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incidentID")
+			return
+		}
+		items, err := wf.ListActionItems(r.Context(), tc.OrganizationID, incID)
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list action items")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleCreateIncidentActionItem(wf *incidents.WorkflowService) http.HandlerFunc {
+	type reqBody struct {
+		Title          string  `json:"title"`
+		Description    string  `json:"description"`
+		Priority       string  `json:"priority"`
+		AssigneeUserID string  `json:"assignee_user_id"`
+		DueAt          *string `json:"due_at"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		incID, err := uuid.Parse(r.PathValue("incidentID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incidentID")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		var assigneeID *uuid.UUID
+		if strings.TrimSpace(body.AssigneeUserID) != "" {
+			parsed, err := uuid.Parse(strings.TrimSpace(body.AssigneeUserID))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid assignee_user_id")
+				return
+			}
+			assigneeID = &parsed
+		}
+		var dueAt *time.Time
+		if body.DueAt != nil && strings.TrimSpace(*body.DueAt) != "" {
+			parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.DueAt))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "due_at must be RFC3339 timestamp")
+				return
+			}
+			dueAt = &parsed
+		}
+		item, err := wf.CreateActionItem(r.Context(), tc.OrganizationID, incID, tc.UserID, incidents.CreateActionItemParams{
+			Title:          body.Title,
+			Description:    body.Description,
+			Priority:       body.Priority,
+			AssigneeUserID: assigneeID,
+			DueAt:          dueAt,
+		}, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident not found")
+			case errors.Is(err, incidents.ErrInvalidActionItem), errors.Is(err, incidents.ErrInvalidAssignee):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create action item")
+			}
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, item)
+	}
+}
+
+func handleUpdateIncidentActionItem(wf *incidents.WorkflowService) http.HandlerFunc {
+	type reqBody struct {
+		Title          *string `json:"title"`
+		Description    *string `json:"description"`
+		Status         *string `json:"status"`
+		Priority       *string `json:"priority"`
+		AssigneeUserID *string `json:"assignee_user_id"`
+		ClearAssignee  bool    `json:"clear_assignee"`
+		DueAt          *string `json:"due_at"`
+		ClearDueAt     bool    `json:"clear_due_at"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		incID, err := uuid.Parse(r.PathValue("incidentID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incidentID")
+			return
+		}
+		itemID, err := uuid.Parse(r.PathValue("itemID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid itemID")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		params := incidents.UpdateActionItemParams{
+			Title:         body.Title,
+			Description:   body.Description,
+			Status:        body.Status,
+			Priority:      body.Priority,
+			ClearAssignee: body.ClearAssignee,
+			ClearDueAt:    body.ClearDueAt,
+		}
+		if body.AssigneeUserID != nil && !body.ClearAssignee {
+			trimmed := strings.TrimSpace(*body.AssigneeUserID)
+			if trimmed == "" {
+				params.ClearAssignee = true
+			} else {
+				parsed, err := uuid.Parse(trimmed)
+				if err != nil {
+					httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid assignee_user_id")
+					return
+				}
+				params.AssigneeUserID = &parsed
+			}
+		}
+		if body.DueAt != nil && !body.ClearDueAt {
+			trimmed := strings.TrimSpace(*body.DueAt)
+			if trimmed == "" {
+				params.ClearDueAt = true
+			} else {
+				parsed, err := time.Parse(time.RFC3339, trimmed)
+				if err != nil {
+					httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "due_at must be RFC3339 timestamp")
+					return
+				}
+				params.DueAt = &parsed
+			}
+		}
+		updated, err := wf.UpdateActionItem(r.Context(), tc.OrganizationID, incID, itemID, tc.UserID, params, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "action item or incident not found")
+			case errors.Is(err, incidents.ErrInvalidActionItem), errors.Is(err, incidents.ErrInvalidAssignee):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to update action item")
+			}
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, updated)
 	}
 }
