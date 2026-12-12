@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -380,4 +381,50 @@ func actorTypeFor(actor *uuid.UUID) string {
 		return "system"
 	}
 	return "user"
+}
+
+// RegisteredChannels returns sorted notification channel names active in this dispatcher.
+func (d *Dispatcher) RegisteredChannels() []string {
+	if d == nil || len(d.adapters) == 0 {
+		return []string{}
+	}
+	channels := make([]string, 0, len(d.adapters))
+	for ch := range d.adapters {
+		channels = append(channels, ch)
+	}
+	sort.Strings(channels)
+	return channels
+}
+
+// TestDestination dispatches a synthetic, secret-redacted connectivity check via the configured channel adapter.
+func (d *Dispatcher) TestDestination(ctx context.Context, orgID, destID uuid.UUID) (Destination, error) {
+	if d == nil || d.repo == nil {
+		return Destination{}, errors.New("notification dispatcher unavailable")
+	}
+	dest, err := d.repo.GetDestination(ctx, orgID, destID)
+	if err != nil {
+		return Destination{}, err
+	}
+	secret, err := d.repo.DecryptSecret(dest)
+	if err != nil {
+		return dest, err
+	}
+	adapter, ok := d.adapters[dest.Channel]
+	if !ok {
+		return dest, fmt.Errorf("notification channel %q has no registered adapter", dest.Channel)
+	}
+	msg := Message{
+		DeliveryID:     uuid.New(),
+		OrganizationID: orgID,
+		IncidentID:     uuid.Nil,
+		EventType:      "incidentiq.connection_test",
+		Severity:       "informational",
+		Subject:        "[IncidentIQ] Notification destination connection test",
+		Body:           fmt.Sprintf("Synthetic connection verification for destination %q (%s).", dest.Name, dest.Channel),
+	}
+	sendErr := adapter.Send(ctx, msg, ResolvedDestination{
+		Destination:     dest,
+		PlaintextSecret: secret,
+	})
+	return dest, sendErr
 }

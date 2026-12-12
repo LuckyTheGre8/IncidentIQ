@@ -20,6 +20,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/deployments"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/evidence"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/integrations"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/notifications"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/organizations"
@@ -75,6 +76,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var sloSvc *slo.Service
 	var analyticsRepo *analytics.Repository
 	var suppressionSvc *alerts.SuppressionService
+	var diagSvc *integrations.DiagnosticsService
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -128,10 +130,22 @@ func NewHandler(deps Dependencies) http.Handler {
 		sloSvc = slo.NewService(deps.Pool, sloRepo)
 		analyticsRepo = analytics.NewRepository(deps.Pool, svcRepo, sloSvc)
 		suppressionSvc = alerts.NewSuppressionService(deps.Pool, auditRepo)
+		diagSvc = integrations.NewDiagnosticsService(
+			aiClient,
+			deps.Config.AIEngineURL,
+			deps.Config.PrometheusURL,
+			deps.Config.LokiURL,
+			deps.Config.TempoURL,
+			evidenceProfiles,
+			notifRepo,
+			notifDispatcher,
+			auditRepo,
+		)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
 	webhookLimiter := security.NewRateLimiter(deps.Config.WebhookRateLimitRPS, deps.Config.WebhookRateLimitBurst)
+	connectionTestLimiter := security.NewRateLimiter(1, 3)
 
 	authChain := func(h http.Handler) http.Handler {
 		return httpserver.Chain(
@@ -242,6 +256,10 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/notifications/destinations", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleCreateNotificationDestination(notifRepo, auditRepo))))
 			mux.Handle("GET /api/v1/telemetry/profiles", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleListTelemetryProfiles(evidenceProfiles))))
 			mux.Handle("POST /api/v1/telemetry/profiles", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleCreateTelemetryProfile(evidenceProfiles, auditRepo))))
+			mux.Handle("GET /api/v1/integrations/diagnostics", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleGetIntegrationDiagnostics(diagSvc))))
+			mux.Handle("POST /api/v1/integrations/test/ai", orgPerm(auth.PermIntegrationsManage, connectionTestLimiter.Middleware(http.HandlerFunc(handleTestAIProvider(diagSvc)))))
+			mux.Handle("POST /api/v1/integrations/test/telemetry/{profileID}", orgPerm(auth.PermIntegrationsManage, connectionTestLimiter.Middleware(http.HandlerFunc(handleTestTelemetryProfile(diagSvc)))))
+			mux.Handle("POST /api/v1/integrations/test/notifications/{destinationID}", orgPerm(auth.PermIntegrationsManage, connectionTestLimiter.Middleware(http.HandlerFunc(handleTestNotificationDestination(diagSvc)))))
 			mux.Handle("GET /api/v1/notifications/deliveries", orgPerm(auth.PermRead, http.HandlerFunc(handleListNotificationDeliveries(notifRepo))))
 			mux.Handle("POST /api/v1/notifications/deliveries/{deliveryID}/retry", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleRetryNotificationDelivery(notifDispatcher))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/notify", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleNotifyIncident(notifDispatcher))))
@@ -2493,5 +2511,93 @@ func handleCreateTelemetryProfile(repo *evidence.ProfileRepository, auditRepo *a
 			})
 		}
 		httpserver.WriteJSON(w, http.StatusCreated, profile)
+	}
+}
+
+func handleGetIntegrationDiagnostics(diagSvc *integrations.DiagnosticsService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || diagSvc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "integration diagnostics service unavailable")
+			return
+		}
+		report, err := diagSvc.BuildDiagnostics(r.Context(), tc.OrganizationID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to build integration diagnostics")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, report)
+	}
+}
+
+func handleTestAIProvider(diagSvc *integrations.DiagnosticsService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || diagSvc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "integration diagnostics service unavailable")
+			return
+		}
+		res, err := diagSvc.TestAIProvider(r.Context(), tc.OrganizationID, tc.UserID, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to execute AI connection test")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleTestTelemetryProfile(diagSvc *integrations.DiagnosticsService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || diagSvc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "integration diagnostics service unavailable")
+			return
+		}
+		profileID, err := uuid.Parse(r.PathValue("profileID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid profileID")
+			return
+		}
+		res, err := diagSvc.TestTelemetryProfile(r.Context(), tc.OrganizationID, tc.UserID, profileID, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "telemetry profile not found")
+			case errors.Is(err, evidence.ErrSecretSealerMissing):
+				httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to test telemetry profile")
+			}
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleTestNotificationDestination(diagSvc *integrations.DiagnosticsService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || diagSvc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "integration diagnostics service unavailable")
+			return
+		}
+		destID, err := uuid.Parse(r.PathValue("destinationID"))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid destinationID")
+			return
+		}
+		res, err := diagSvc.TestNotificationDestination(r.Context(), tc.OrganizationID, tc.UserID, destID, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "notification destination not found")
+			case errors.Is(err, notifications.ErrSecretKeyMissing):
+				httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to test notification destination")
+			}
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, res)
 	}
 }
