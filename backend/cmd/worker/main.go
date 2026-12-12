@@ -131,7 +131,8 @@ func main() {
 		Password: cfg.SMTPPassword.Value(),
 		From:     cfg.SMTPFrom,
 	}, nil)
-	notifDispatcher := notifications.NewDispatcher(pool, notifRepo, incidentsRepo, jobsRepo, auditRepo, logger, emailAdapter)
+	slackAdapter := notifications.NewSlackAdapter(10 * time.Second)
+	notifDispatcher := notifications.NewDispatcher(pool, notifRepo, incidentsRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter)
 
 	worker.RegisterHandler(alerts.JobTypeProcessAlertEvent, processor.ProcessJob)
 	worker.RegisterHandler(notifications.JobTypeDeliverNotification, notifDispatcher.ProcessJob)

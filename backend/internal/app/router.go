@@ -20,6 +20,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/evidence"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/notifications"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/organizations"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
@@ -65,6 +66,8 @@ func NewHandler(deps Dependencies) http.Handler {
 	var correlator *correlation.Correlator
 	var evidenceSvc *evidence.Service
 	var aiSvc *ai.InvestigationService
+	var notifRepo *notifications.Repository
+	var notifDispatcher *notifications.Dispatcher
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -94,6 +97,23 @@ func NewHandler(deps Dependencies) http.Handler {
 		aiClient := ai.NewClient(deps.Config.AIEngineURL, deps.Config.AIRequestTimeout)
 		aiBuilder := ai.NewPackageBuilder(incRepo, svcRepo, correlator, depRepo, evidenceSvc)
 		aiSvc = ai.NewInvestigationService(deps.Pool, aiBuilder, aiClient, incRepo, auditRepo, logger)
+
+		var secretBox *notifications.SecretBox
+		if deps.Config.NotificationSecretKey.Value() != "" {
+			if sb, sbErr := notifications.NewSecretBox(deps.Config.NotificationSecretKey.Value()); sbErr == nil {
+				secretBox = sb
+			}
+		}
+		notifRepo = notifications.NewRepository(deps.Pool, secretBox)
+		emailAdapter := notifications.NewEmailAdapter(notifications.SMTPConfig{
+			Host:     deps.Config.SMTPHost,
+			Port:     deps.Config.SMTPPort,
+			Username: deps.Config.SMTPUsername,
+			Password: deps.Config.SMTPPassword.Value(),
+			From:     deps.Config.SMTPFrom,
+		}, nil)
+		slackAdapter := notifications.NewSlackAdapter(10 * time.Second)
+		notifDispatcher = notifications.NewDispatcher(deps.Pool, notifRepo, incRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -193,6 +213,11 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("GET /api/v1/incidents/{incidentID}/investigations/{investigationID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncidentInvestigation(aiSvc))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/postmortems/draft", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleDraftIncidentPostmortem(aiSvc))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}/postmortems", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentPostmortems(aiSvc))))
+			mux.Handle("GET /api/v1/notifications/destinations", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleListNotificationDestinations(notifRepo))))
+			mux.Handle("POST /api/v1/notifications/destinations", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleCreateNotificationDestination(notifRepo, auditRepo))))
+			mux.Handle("GET /api/v1/notifications/deliveries", orgPerm(auth.PermRead, http.HandlerFunc(handleListNotificationDeliveries(notifRepo))))
+			mux.Handle("POST /api/v1/notifications/deliveries/{deliveryID}/retry", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleRetryNotificationDelivery(notifDispatcher))))
+			mux.Handle("POST /api/v1/incidents/{incidentID}/notify", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleNotifyIncident(notifDispatcher))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -1433,5 +1458,182 @@ func handleListIncidentPostmortems(svc *ai.InvestigationService) http.HandlerFun
 			"incident_id": incID,
 			"items":       items,
 		})
+	}
+}
+
+func handleListNotificationDestinations(repo *notifications.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notifications repository unavailable")
+			return
+		}
+		items, err := repo.ListDestinations(r.Context(), tc.OrganizationID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list notification destinations")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleCreateNotificationDestination(repo *notifications.Repository, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		Name         string            `json:"name"`
+		Channel      string            `json:"channel"`
+		TargetConfig map[string]string `json:"target_config"`
+		Secret       string            `json:"secret"`
+		Enabled      *bool             `json:"enabled"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notifications repository unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		dest, err := repo.CreateDestination(r.Context(), tc.OrganizationID, tc.UserID, notifications.CreateDestinationParams{
+			Name:         body.Name,
+			Channel:      body.Channel,
+			TargetConfig: body.TargetConfig,
+			Secret:       body.Secret,
+			Enabled:      body.Enabled,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, notifications.ErrInvalidChannel), errors.Is(err, notifications.ErrInvalidTarget):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			case errors.Is(err, notifications.ErrSecretKeyMissing):
+				httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, err.Error())
+			case errors.Is(err, database.ErrConflict):
+				httpserver.WriteError(w, r, http.StatusConflict, "conflict", "destination name already exists in organization")
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create notification destination")
+			}
+			return
+		}
+		if auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "notification.destination_created",
+				ResourceType:   "notification_destination",
+				ResourceID:     dest.ID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+				Metadata: map[string]any{
+					"channel":       dest.Channel,
+					"secret_masked": dest.SecretMasked,
+				},
+			})
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, dest)
+	}
+}
+
+func handleListNotificationDeliveries(repo *notifications.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notifications repository unavailable")
+			return
+		}
+		var incFilter *uuid.UUID
+		if rawInc := strings.TrimSpace(r.URL.Query().Get("incident_id")); rawInc != "" {
+			parsed, err := uuid.Parse(rawInc)
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid incident_id")
+				return
+			}
+			incFilter = &parsed
+		}
+		items, err := repo.ListDeliveries(r.Context(), tc.OrganizationID, incFilter)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list notification deliveries")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleRetryNotificationDelivery(dispatcher *notifications.Dispatcher) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || dispatcher == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notification dispatcher unavailable")
+			return
+		}
+		delivID, ok := parsePathUUID(w, r, "deliveryID")
+		if !ok {
+			return
+		}
+		updated, err := dispatcher.ReplayDelivery(r.Context(), tc.OrganizationID, delivID, tc.UserID, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "delivery not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to replay notification delivery")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusAccepted, updated)
+	}
+}
+
+func handleNotifyIncident(dispatcher *notifications.Dispatcher) http.HandlerFunc {
+	type reqBody struct {
+		DestinationID string `json:"destination_id"`
+		DedupKey      string `json:"dedup_key"`
+		Note          string `json:"note"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || dispatcher == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "notification dispatcher unavailable")
+			return
+		}
+		incID, ok := parsePathUUID(w, r, "incidentID")
+		if !ok {
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		destID, err := uuid.Parse(strings.TrimSpace(body.DestinationID))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "valid destination_id is required")
+			return
+		}
+		delivery, created, err := dispatcher.EnqueueIncidentNotification(r.Context(), notifications.DispatchRequest{
+			OrganizationID: tc.OrganizationID,
+			IncidentID:     incID,
+			DestinationID:  destID,
+			EventType:      notifications.EventManualNotify,
+			DedupKey:       body.DedupKey,
+			Note:           body.Note,
+			ActorUserID:    &tc.UserID,
+			RequestID:      logging.RequestIDFromContext(r.Context()),
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "incident or destination not found")
+			case errors.Is(err, notifications.ErrInvalidTarget):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to enqueue notification")
+			}
+			return
+		}
+		statusCode := http.StatusAccepted
+		if !created {
+			statusCode = http.StatusOK
+		}
+		httpserver.WriteJSON(w, statusCode, delivery)
 	}
 }
