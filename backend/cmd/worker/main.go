@@ -14,6 +14,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/deployments"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/notifications"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/logging"
@@ -116,8 +117,28 @@ func main() {
 		RetryMaxDelay:  60 * time.Second,
 		RetryJitter:    0.2,
 	}, logger)
+	var secretBox *notifications.SecretBox
+	if cfg.NotificationSecretKey.Value() != "" {
+		if sb, sbErr := notifications.NewSecretBox(cfg.NotificationSecretKey.Value()); sbErr == nil {
+			secretBox = sb
+		}
+	}
+	notifRepo := notifications.NewRepository(pool, secretBox)
+	emailAdapter := notifications.NewEmailAdapter(notifications.SMTPConfig{
+		Host:     cfg.SMTPHost,
+		Port:     cfg.SMTPPort,
+		Username: cfg.SMTPUsername,
+		Password: cfg.SMTPPassword.Value(),
+		From:     cfg.SMTPFrom,
+	}, nil)
+	notifDispatcher := notifications.NewDispatcher(pool, notifRepo, incidentsRepo, jobsRepo, auditRepo, logger, emailAdapter)
+
 	worker.RegisterHandler(alerts.JobTypeProcessAlertEvent, processor.ProcessJob)
-	worker.SetDeadLetterHook(processor.HandleDeadLetter)
+	worker.RegisterHandler(notifications.JobTypeDeliverNotification, notifDispatcher.ProcessJob)
+	worker.SetDeadLetterHook(func(ctx context.Context, job jobs.Job, reason string) {
+		processor.HandleDeadLetter(ctx, job, reason)
+		notifDispatcher.HandleDeadLetter(ctx, job, reason)
+	})
 
 	logger.Info("starting incidentiq-worker", slog.Any("config", cfg))
 	if err := worker.Run(ctx); err != nil {

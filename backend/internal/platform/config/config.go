@@ -85,6 +85,12 @@ type Config struct {
 	EvidenceMaxResults    int
 	AIEngineURL           string
 	AIRequestTimeout      time.Duration
+	NotificationSecretKey Secret
+	SMTPHost              string
+	SMTPPort              int
+	SMTPUsername          string
+	SMTPPassword          Secret
+	SMTPFrom              string
 }
 
 // Load reads configuration from process environment variables and validates it.
@@ -125,6 +131,12 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		EvidenceMaxResults:    50,
 		AIEngineURL:           strings.TrimRight(strings.TrimSpace(getenv("AI_ENGINE_URL")), "/"),
 		AIRequestTimeout:      30 * time.Second,
+		NotificationSecretKey: Secret(strings.TrimSpace(getenv("NOTIFICATION_SECRET_KEY"))),
+		SMTPHost:              strings.TrimSpace(getenv("SMTP_HOST")),
+		SMTPPort:              587,
+		SMTPUsername:          strings.TrimSpace(getenv("SMTP_USERNAME")),
+		SMTPPassword:          Secret(strings.TrimSpace(getenv("SMTP_PASSWORD"))),
+		SMTPFrom:              strings.TrimSpace(getenv("SMTP_FROM")),
 	}
 
 	var parseErrs []error
@@ -180,6 +192,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	parseDurationField(getenv, "EVIDENCE_MAX_TIME_RANGE", &cfg.EvidenceMaxTimeRange, &parseErrs)
 	parseIntField(getenv, "EVIDENCE_MAX_RESULTS", &cfg.EvidenceMaxResults, &parseErrs)
 	parseDurationField(getenv, "AI_REQUEST_TIMEOUT", &cfg.AIRequestTimeout, &parseErrs)
+	parseIntField(getenv, "SMTP_PORT", &cfg.SMTPPort, &parseErrs)
 
 	if raw := strings.TrimSpace(getenv("CORS_ALLOWED_ORIGINS")); raw != "" {
 		for _, part := range strings.Split(raw, ",") {
@@ -310,6 +323,9 @@ func (c Config) Validate() error {
 	}
 	if c.AIRequestTimeout < time.Second || c.AIRequestTimeout > 120*time.Second {
 		errs = append(errs, errors.New("AI_REQUEST_TIMEOUT must be between 1s and 120s"))
+	}
+	if c.SMTPPort < 1 || c.SMTPPort > 65535 {
+		errs = append(errs, errors.New("SMTP_PORT must be between 1 and 65535"))
 	}
 	if c.EvidenceQueryTimeout < 100*time.Millisecond || c.EvidenceQueryTimeout > 30*time.Second {
 		errs = append(errs, errors.New("EVIDENCE_QUERY_TIMEOUT must be between 100ms and 30s"))
