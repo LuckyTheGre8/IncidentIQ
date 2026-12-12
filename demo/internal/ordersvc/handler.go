@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/LuckyTheGre8/IncidentIQ/demo/internal/lab"
 	"github.com/LuckyTheGre8/IncidentIQ/demo/pkg/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -26,6 +27,11 @@ type Server struct {
 
 // NewServer constructs an instrumented orders-service HTTP handler.
 func NewServer(store Store, rt *telemetry.Runtime) http.Handler {
+	return NewServerWithLab(store, rt, nil)
+}
+
+// NewServerWithLab constructs an instrumented orders-service handler with optional safety-gated Failure Lab middleware.
+func NewServerWithLab(store Store, rt *telemetry.Runtime, fc *lab.FaultController) http.Handler {
 	s := &Server{store: store, rt: rt}
 
 	mux := http.NewServeMux()
@@ -34,8 +40,15 @@ func NewServer(store Store, rt *telemetry.Runtime) http.Handler {
 	mux.HandleFunc("GET /metadata", rt.MetadataHandler())
 	mux.HandleFunc("GET /orders", s.handleListOrders)
 	mux.HandleFunc("POST /orders", s.handleCreateOrder)
+	if fc != nil {
+		fc.RegisterRoutes(mux)
+	}
 
-	return rt.WrapHandler("orders-service", mux)
+	var handler http.Handler = mux
+	if fc != nil {
+		handler = fc.Middleware(rt, handler)
+	}
+	return rt.WrapHandler("orders-service", handler)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

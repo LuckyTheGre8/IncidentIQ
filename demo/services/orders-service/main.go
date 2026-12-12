@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/LuckyTheGre8/IncidentIQ/demo/internal/lab"
 	"github.com/LuckyTheGre8/IncidentIQ/demo/internal/ordersvc"
 	"github.com/LuckyTheGre8/IncidentIQ/demo/pkg/telemetry"
 )
@@ -42,9 +43,10 @@ func main() {
 	defer store.Close()
 
 	addr := envOrDefault("ORDERS_SERVICE_ADDR", "127.0.0.1:8091")
+	fc := lab.NewFaultController(os.Getenv("DEMO_LAB_ENABLED") == "true", envOrDefault("ENVIRONMENT", "demo"))
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           ordersvc.NewServer(store, rt),
+		Handler:           ordersvc.NewServerWithLab(store, rt, fc),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

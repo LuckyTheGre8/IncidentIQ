@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/LuckyTheGre8/IncidentIQ/demo/internal/checkoutapi"
+	"github.com/LuckyTheGre8/IncidentIQ/demo/internal/lab"
 	"github.com/LuckyTheGre8/IncidentIQ/demo/pkg/telemetry"
 )
 
@@ -31,8 +32,9 @@ func main() {
 
 	ordersURL := envOrDefault("ORDERS_SERVICE_URL", "http://127.0.0.1:8091")
 	addr := envOrDefault("CHECKOUT_API_ADDR", "127.0.0.1:8090")
+	fc := lab.NewFaultController(os.Getenv("DEMO_LAB_ENABLED") == "true", envOrDefault("ENVIRONMENT", "demo"))
 
-	handler := checkoutapi.NewServer(ordersURL, rt.NewHTTPClient(5*time.Second), rt)
+	handler := checkoutapi.NewServerWithLab(ordersURL, rt.NewHTTPClient(5*time.Second), rt, fc)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           handler,

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/LuckyTheGre8/IncidentIQ/demo/internal/lab"
 	"github.com/LuckyTheGre8/IncidentIQ/demo/pkg/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -27,6 +28,11 @@ type Server struct {
 
 // NewServer constructs an instrumented checkout-api HTTP handler.
 func NewServer(ordersBaseURL string, httpClient *http.Client, rt *telemetry.Runtime) http.Handler {
+	return NewServerWithLab(ordersBaseURL, httpClient, rt, nil)
+}
+
+// NewServerWithLab constructs an instrumented checkout-api handler with optional safety-gated Failure Lab middleware.
+func NewServerWithLab(ordersBaseURL string, httpClient *http.Client, rt *telemetry.Runtime, fc *lab.FaultController) http.Handler {
 	s := &Server{
 		ordersBaseURL: strings.TrimRight(ordersBaseURL, "/"),
 		httpClient:    httpClient,
@@ -39,8 +45,15 @@ func NewServer(ordersBaseURL string, httpClient *http.Client, rt *telemetry.Runt
 	mux.HandleFunc("GET /metadata", rt.MetadataHandler())
 	mux.HandleFunc("GET /api/orders", s.handleListOrders)
 	mux.HandleFunc("POST /api/checkout", s.handleCheckout)
+	if fc != nil {
+		fc.RegisterRoutes(mux)
+	}
 
-	return rt.WrapHandler("checkout-api", mux)
+	var handler http.Handler = mux
+	if fc != nil {
+		handler = fc.Middleware(rt, handler)
+	}
+	return rt.WrapHandler("checkout-api", handler)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
