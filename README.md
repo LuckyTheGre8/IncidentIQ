@@ -2,7 +2,7 @@
 
 **IncidentIQ** is an open-source incident management and observability investigation platform for software services. It ingests alerts from Prometheus/Alertmanager, groups related signals into incidents, correlates telemetry across metrics, logs, traces, and deployments, and provides an advisory, evidence-linked AI investigation workflow.
 
-> **Project status:** Control plane, PostgreSQL persistence, security baseline, instrumented demo services, detection rules, reliable webhook intake, incident domain/responder workflow, topology/correlation engine, bounded telemetry evidence adapters, advisory AI investigation service, AI safety/evaluation/postmortem drafts, React/TypeScript operator dashboard, durable notification/escalation workflows, SLO/reliability analytics, and Failure Simulation Lab implemented (`CP-01`, `CP-03`–`CP-06`, `CP-09`–`CP-19` complete; `CP-02`, `CP-07`, and `CP-08` Compose/observability/alerting configs added pending Docker runtime validation). Next per [AGENTS.md](AGENTS.md): `CP-20` (release engineering, deployment, and v1 hardening).
+> **Project status:** **v1.0.0-rc.1** release candidate — all 20 v1 core checkpoints (`CP-01`–`CP-20`, commits `1`–`100`) implemented on `main`. See [v1.0.0-rc.1 Verification Report](docs/releases/v1.0.0-rc.1-verification-report.md) for verified test evidence, container runtime caveats, and explicit v1 limitations.
 
 ---
 
@@ -49,31 +49,67 @@ incidentiq/
 ├── Makefile            # Cross-platform task targets (`make help`)
 ├── README.md           # Project overview and quick-start intent
 ├── SECURITY.md         # Vulnerability reporting and security boundaries
-├── backend/            # Go control-plane API (`cmd/api`, `internal/platform/`)
-├── demo/               # OpenTelemetry-instrumented demo services (`checkout-api`, `orders-service`)
-├── docker-compose.yml  # Local PostgreSQL and optional Redis services
-├── docs/               # Architecture, ADRs, operations, and guides
-├── observability/      # OTel Collector, Prometheus, Loki, and Tempo configurations
-└── scripts/            # Windows PowerShell dev runner and repo hygiene checks
+├── ai-engine/          # Python/FastAPI advisory AI investigation & postmortem service
+├── backend/            # Go control-plane API (`cmd/api`), worker (`cmd/worker`), migrations (`cmd/migrate`)
+├── demo/               # OTel-instrumented demo services (`checkout-api`, `orders-service`) & Failure Lab
+├── deploy/             # Non-root multi-stage Dockerfiles & resource-limited Kubernetes manifests
+├── docker-compose.yml  # Primary quick-start orchestration (`postgres`, `app`, `observability`, `demo`)
+├── docs/               # Architecture, ADRs, runbooks, backup/restore, security, & release reports
+├── frontend/           # React + TypeScript + Vite SRE operator console
+├── observability/      # OTel Collector, Prometheus, Alertmanager, Loki, and Tempo configurations
+└── scripts/            # Repo hygiene, deployment hardening checks, & CycloneDX SBOM generator
 ```
-
-Planned top-level modules (added in upcoming checkpoints): `backend/` (Go), `ai-engine/` (Python/FastAPI), `frontend/` (React/TypeScript), `demo/` (instrumented services & Failure Simulation Lab), `observability/` (OTel, Prometheus, Alertmanager, Loki, Tempo, Grafana), and `deploy/` (Docker & Kubernetes).
 
 ---
 
-## Quick-Start Intent
+## Quick-Start & Reproducible End-to-End Demo
 
-IncidentIQ uses Docker Compose for local development. Local PostgreSQL (required) and optional Redis (`cache` profile) are available now; application services are added in subsequent checkpoints:
+Docker Compose is the primary local orchestration path.
 
-1. Create `.env` from `.env.example`: `make env` (or `.\scripts\dev.ps1 env` on Windows PowerShell).
-2. Start local PostgreSQL: `make up` (or `.\scripts\dev.ps1 up`; use `up-redis` to also start optional Redis).
-3. See [docs/operations/local-development.md](docs/operations/local-development.md) for prerequisites, task reference, destructive reset warnings, and troubleshooting.
+1. **Configure local environment (never commit `.env`):**
+   ```bash
+   cp .env.example .env
+   ```
+2. **Start PostgreSQL, control plane, AI engine, UI, observability stack, and demo services:**
+   ```bash
+   docker compose --profile app --profile observability --profile demo up -d --build
+   ```
+3. **Run the Failure Simulation Lab demo scenario (`http_5xx_spike`):**
+   ```bash
+   cd demo
+   go run ./scenarios -scenario http_5xx_spike -checkout http://127.0.0.1:8090 -orders http://127.0.0.1:8091 -env demo
+   ```
+4. **Verify detection, evidence, AI investigation, and recovery:**
+   - Open `http://127.0.0.1:5173` (or API `http://127.0.0.1:8080/api/v1`).
+   - Observe firing alert (`DemoHighHTTPErrorRate`) grouped into an incident on `checkout-api`, inspect collected Prometheus/Loki/Tempo evidence, run an advisory AI investigation and human-reviewable postmortem draft, acknowledge/resolve the incident, and inspect MTTD/MTTA/MTTR & SLO error budget on the Reliability view.
+5. **Run all test suites directly without Docker:**
+   - Backend Go unit & lint: `cd backend && go vet ./... && go test -count=1 ./...`
+   - Backend PostgreSQL integration tests: `cd backend && TEST_DATABASE_URL=... go test -tags=integration -count=1 ./tests/integration/...`
+   - AI Engine: `cd ai-engine && python -m pytest -v`
+   - Frontend: `cd frontend && npm ci && npm run typecheck && npm test && npm run build`
+   - Demo & Failure Lab: `cd demo && go test -count=1 ./...`
+   - Static hygiene & deploy hardening: `python scripts/verify_hygiene.py && python scripts/verify_deploy.py`
+
+See [docs/operations/local-development.md](docs/operations/local-development.md) for prerequisites, task reference, destructive reset warnings, and troubleshooting.
+
+---
+
+## Explicit v1 Limitations
+
+- **Advisory AI only:** AI investigations never execute remediation or database/cluster tools; all outputs are hypotheses bounded by verified evidence IDs.
+- **No custom TSDB/log store:** IncidentIQ relies on Prometheus, Loki, and Tempo (with separate independent retention configuration) and marks missing metrics as `insufficient_data` or `unavailable`.
+- **Single-region & RC container caveat:** Container images and Kubernetes manifests pass static validation (`scripts/verify_deploy.py`) and have GitHub Actions build/Trivy/SBOM workflows, but live Docker Compose / cluster execution awaits a virtualization-enabled Linux/CI environment.
 
 ---
 
 ## Documentation & Governance
 
+- [v1.0.0-rc.1 Verification Report](docs/releases/v1.0.0-rc.1-verification-report.md)
 - [Master Engineering Specification](AGENTS.md)
+- [Operational Runbooks](docs/operations/runbooks.md)
+- [Backup, Restore, & Schema Upgrades](docs/operations/backup-restore-and-upgrades.md)
+- [Failure Simulation Lab Guide](docs/operations/failure-simulation-lab.md)
+- [Reliability Metrics, SLOs, & Formulas](docs/architecture/reliability-metrics.md)
 - [Local Development Setup & Troubleshooting](docs/operations/local-development.md)
 - [Observability Pipeline, Storage & Troubleshooting](docs/operations/observability-stack.md)
 - [Alerting Rules & Alertmanager Integration](docs/operations/alerting-pipeline.md)
