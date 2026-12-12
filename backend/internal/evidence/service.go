@@ -94,15 +94,17 @@ type CollectResult struct {
 
 // Service orchestrates bounded read-only telemetry queries and persists evidence references.
 type Service struct {
-	pool   *pgxpool.Pool
-	inc    *incidents.Repository
-	svcs   *services.Repository
-	audit  *audit.Repository
-	prom   *PrometheusAdapter
-	loki   *LokiAdapter
-	tempo  *TempoAdapter
-	bounds QueryBounds
-	logger *slog.Logger
+	pool       *pgxpool.Pool
+	inc        *incidents.Repository
+	svcs       *services.Repository
+	audit      *audit.Repository
+	profiles   *ProfileRepository
+	prom       *PrometheusAdapter
+	loki       *LokiAdapter
+	tempo      *TempoAdapter
+	grafanaURL string
+	bounds     QueryBounds
+	logger     *slog.Logger
 }
 
 // NewService constructs an evidence collection and persistence service.
@@ -119,16 +121,71 @@ func NewService(
 	}
 	normBounds := NormalizeBounds(cfg.Bounds)
 	return &Service{
-		pool:   pool,
-		inc:    incRepo,
-		svcs:   svcRepo,
-		audit:  auditRepo,
-		prom:   NewPrometheusAdapter(cfg.PrometheusURL, normBounds),
-		loki:   NewLokiAdapter(cfg.LokiURL, normBounds),
-		tempo:  NewTempoAdapter(cfg.TempoURL, cfg.GrafanaURL, normBounds),
-		bounds: normBounds,
-		logger: logger,
+		pool:       pool,
+		inc:        incRepo,
+		svcs:       svcRepo,
+		audit:      auditRepo,
+		prom:       NewPrometheusAdapter(cfg.PrometheusURL, normBounds),
+		loki:       NewLokiAdapter(cfg.LokiURL, normBounds),
+		tempo:      NewTempoAdapter(cfg.TempoURL, cfg.GrafanaURL, normBounds),
+		grafanaURL: cfg.GrafanaURL,
+		bounds:     normBounds,
+		logger:     logger,
 	}
+}
+
+// SetProfileRepository attaches optional tenant-scoped telemetry connection profiles.
+func (s *Service) SetProfileRepository(repo *ProfileRepository) {
+	if s != nil {
+		s.profiles = repo
+	}
+}
+
+func (s *Service) resolveAdapters(ctx context.Context, orgID uuid.UUID) (*PrometheusAdapter, *LokiAdapter, *TempoAdapter) {
+	promAdapter := s.prom
+	lokiAdapter := s.loki
+	tempoAdapter := s.tempo
+	if s.profiles == nil {
+		return promAdapter, lokiAdapter, tempoAdapter
+	}
+	resolved, err := s.profiles.ResolveDefaultProfiles(ctx, orgID)
+	if err != nil || len(resolved) == 0 {
+		return promAdapter, lokiAdapter, tempoAdapter
+	}
+	if p, ok := resolved[SourcePrometheus]; ok {
+		b := NormalizeBounds(QueryBounds{
+			Timeout:    time.Duration(p.Profile.TimeoutMs) * time.Millisecond,
+			MaxRange:   s.bounds.MaxRange,
+			MaxResults: p.Profile.MaxResults,
+		})
+		if ad := NewPrometheusAdapter(p.Profile.BaseURL, b); ad != nil {
+			ad.client = NewProfileHTTPClient(p)
+			promAdapter = ad
+		}
+	}
+	if p, ok := resolved[SourceLoki]; ok {
+		b := NormalizeBounds(QueryBounds{
+			Timeout:    time.Duration(p.Profile.TimeoutMs) * time.Millisecond,
+			MaxRange:   s.bounds.MaxRange,
+			MaxResults: p.Profile.MaxResults,
+		})
+		if ad := NewLokiAdapter(p.Profile.BaseURL, b); ad != nil {
+			ad.client = NewProfileHTTPClient(p)
+			lokiAdapter = ad
+		}
+	}
+	if p, ok := resolved[SourceTempo]; ok {
+		b := NormalizeBounds(QueryBounds{
+			Timeout:    time.Duration(p.Profile.TimeoutMs) * time.Millisecond,
+			MaxRange:   s.bounds.MaxRange,
+			MaxResults: p.Profile.MaxResults,
+		})
+		if ad := NewTempoAdapter(p.Profile.BaseURL, s.grafanaURL, b); ad != nil {
+			ad.client = NewProfileHTTPClient(p)
+			tempoAdapter = ad
+		}
+	}
+	return promAdapter, lokiAdapter, tempoAdapter
 }
 
 // ListIncidentEvidence lists persisted evidence items strictly scoped to orgID and incidentID.
@@ -229,12 +286,13 @@ func (s *Service) CollectIncidentEvidence(
 		gathered []gatheredItem
 		backends = make(map[string]BackendStatus)
 	)
+	promAdapter, lokiAdapter, tempoAdapter := s.resolveAdapters(ctx, orgID)
 
 	// 1. Prometheus queries
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if s.prom == nil {
+		if promAdapter == nil {
 			mu.Lock()
 			backends[SourcePrometheus] = BackendStatus{SourceType: SourcePrometheus, Status: StatusUnavailable, Message: "prometheus backend not configured"}
 			mu.Unlock()
@@ -244,7 +302,7 @@ func (s *Service) CollectIncidentEvidence(
 		var promErrs []string
 		anyTrunc := false
 		for _, tpl := range templates {
-			ev, qErr := s.prom.QueryMetricRange(ctx, tpl, svc.Slug, svc.Environment, winStart, winEnd)
+			ev, qErr := promAdapter.QueryMetricRange(ctx, tpl, svc.Slug, svc.Environment, winStart, winEnd)
 			if qErr != nil {
 				promErrs = append(promErrs, security.RedactText(qErr.Error()))
 				continue
@@ -290,13 +348,13 @@ func (s *Service) CollectIncidentEvidence(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if s.loki == nil {
+		if lokiAdapter == nil {
 			mu.Lock()
 			backends[SourceLoki] = BackendStatus{SourceType: SourceLoki, Status: StatusUnavailable, Message: "loki backend not configured"}
 			mu.Unlock()
 			return
 		}
-		ev, qErr := s.loki.QueryLogs(ctx, LokiQueryOptions{
+		ev, qErr := lokiAdapter.QueryLogs(ctx, LokiQueryOptions{
 			ServiceSlug: svc.Slug,
 			Environment: svc.Environment,
 			TraceID:     traceID,
@@ -332,7 +390,7 @@ func (s *Service) CollectIncidentEvidence(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if s.tempo == nil {
+		if tempoAdapter == nil {
 			mu.Lock()
 			backends[SourceTempo] = BackendStatus{SourceType: SourceTempo, Status: StatusUnavailable, Message: "tempo backend not configured"}
 			mu.Unlock()
@@ -343,7 +401,7 @@ func (s *Service) CollectIncidentEvidence(
 		anyTrunc := false
 
 		if traceID != "" {
-			det, qErr := s.tempo.GetTraceSummary(ctx, traceID)
+			det, qErr := tempoAdapter.GetTraceSummary(ctx, traceID)
 			if qErr != nil {
 				msgs = append(msgs, security.RedactText(qErr.Error()))
 			} else {
@@ -370,7 +428,7 @@ func (s *Service) CollectIncidentEvidence(
 				})
 			}
 		} else {
-			searchEv, sErr := s.tempo.SearchTraces(ctx, TraceSearchQuery{
+			searchEv, sErr := tempoAdapter.SearchTraces(ctx, TraceSearchQuery{
 				ServiceSlug: svc.Slug,
 				Environment: svc.Environment,
 				Start:       winStart,
@@ -398,7 +456,7 @@ func (s *Service) CollectIncidentEvidence(
 					},
 				})
 				if len(searchEv.Matches) > 0 {
-					if det, dErr := s.tempo.GetTraceSummary(ctx, searchEv.Matches[0].TraceID); dErr == nil {
+					if det, dErr := tempoAdapter.GetTraceSummary(ctx, searchEv.Matches[0].TraceID); dErr == nil {
 						if det.Truncated {
 							anyTrunc = true
 						}

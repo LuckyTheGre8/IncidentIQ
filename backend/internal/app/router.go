@@ -67,6 +67,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var topoBuilder *topology.Builder
 	var correlator *correlation.Correlator
 	var evidenceSvc *evidence.Service
+	var evidenceProfiles *evidence.ProfileRepository
 	var aiSvc *ai.InvestigationService
 	var notifRepo *notifications.Repository
 	var notifDispatcher *notifications.Dispatcher
@@ -89,6 +90,12 @@ func NewHandler(deps Dependencies) http.Handler {
 		depRepo = deployments.NewRepository(deps.Pool, svcRepo)
 		topoBuilder = topology.NewBuilder(svcRepo)
 		correlator = correlation.NewCorrelator(deps.Pool, incRepo, svcRepo, topoBuilder, correlation.NewDeploymentLookup(depRepo), logger)
+		var secretBox *notifications.SecretBox
+		if deps.Config.NotificationSecretKey.Value() != "" {
+			if sb, sbErr := notifications.NewSecretBox(deps.Config.NotificationSecretKey.Value()); sbErr == nil {
+				secretBox = sb
+			}
+		}
 		evidenceSvc = evidence.NewService(deps.Pool, incRepo, svcRepo, auditRepo, evidence.Config{
 			PrometheusURL: deps.Config.PrometheusURL,
 			LokiURL:       deps.Config.LokiURL,
@@ -100,16 +107,12 @@ func NewHandler(deps Dependencies) http.Handler {
 				MaxResults: deps.Config.EvidenceMaxResults,
 			},
 		}, logger)
+		evidenceProfiles = evidence.NewProfileRepository(deps.Pool, secretBox)
+		evidenceSvc.SetProfileRepository(evidenceProfiles)
 		aiClient := ai.NewClient(deps.Config.AIEngineURL, deps.Config.AIRequestTimeout)
 		aiBuilder := ai.NewPackageBuilder(incRepo, svcRepo, correlator, depRepo, evidenceSvc)
 		aiSvc = ai.NewInvestigationService(deps.Pool, aiBuilder, aiClient, incRepo, auditRepo, logger)
 
-		var secretBox *notifications.SecretBox
-		if deps.Config.NotificationSecretKey.Value() != "" {
-			if sb, sbErr := notifications.NewSecretBox(deps.Config.NotificationSecretKey.Value()); sbErr == nil {
-				secretBox = sb
-			}
-		}
 		notifRepo = notifications.NewRepository(deps.Pool, secretBox)
 		emailAdapter := notifications.NewEmailAdapter(notifications.SMTPConfig{
 			Host:     deps.Config.SMTPHost,
@@ -236,6 +239,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("GET /api/v1/incidents/{incidentID}/postmortems", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentPostmortems(aiSvc))))
 			mux.Handle("GET /api/v1/notifications/destinations", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleListNotificationDestinations(notifRepo))))
 			mux.Handle("POST /api/v1/notifications/destinations", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleCreateNotificationDestination(notifRepo, auditRepo))))
+			mux.Handle("GET /api/v1/telemetry/profiles", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleListTelemetryProfiles(evidenceProfiles))))
+			mux.Handle("POST /api/v1/telemetry/profiles", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleCreateTelemetryProfile(evidenceProfiles, auditRepo))))
 			mux.Handle("GET /api/v1/notifications/deliveries", orgPerm(auth.PermRead, http.HandlerFunc(handleListNotificationDeliveries(notifRepo))))
 			mux.Handle("POST /api/v1/notifications/deliveries/{deliveryID}/retry", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleRetryNotificationDelivery(notifDispatcher))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/notify", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleNotifyIncident(notifDispatcher))))
@@ -2405,5 +2410,87 @@ func handleUpdateIncidentActionItem(wf *incidents.WorkflowService) http.HandlerF
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusOK, updated)
+	}
+}
+
+func handleListTelemetryProfiles(repo *evidence.ProfileRepository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "telemetry profile repository unavailable")
+			return
+		}
+		items, err := repo.ListProfiles(r.Context(), tc.OrganizationID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list telemetry profiles")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleCreateTelemetryProfile(repo *evidence.ProfileRepository, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		Name          string            `json:"name"`
+		BackendType   string            `json:"backend_type"`
+		BaseURL       string            `json:"base_url"`
+		AuthType      string            `json:"auth_type"`
+		Secret        string            `json:"secret"`
+		CustomHeaders map[string]string `json:"custom_headers"`
+		TimeoutMs     int               `json:"timeout_ms"`
+		MaxResults    int               `json:"max_results"`
+		Enabled       *bool             `json:"enabled"`
+		IsDefault     bool              `json:"is_default"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "telemetry profile repository unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		profile, err := repo.CreateProfile(r.Context(), tc.OrganizationID, tc.UserID, evidence.CreateProfileParams{
+			Name:          body.Name,
+			BackendType:   body.BackendType,
+			BaseURL:       body.BaseURL,
+			AuthType:      body.AuthType,
+			Secret:        body.Secret,
+			CustomHeaders: body.CustomHeaders,
+			TimeoutMs:     body.TimeoutMs,
+			MaxResults:    body.MaxResults,
+			Enabled:       body.Enabled,
+			IsDefault:     body.IsDefault,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, evidence.ErrInvalidProfile), errors.Is(err, evidence.ErrSecretSealerMissing):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			case errors.Is(err, database.ErrConflict):
+				httpserver.WriteError(w, r, http.StatusConflict, "conflict", "telemetry profile name already exists")
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create telemetry profile")
+			}
+			return
+		}
+		if auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "telemetry.profile.created",
+				ResourceType:   "telemetry_connection_profile",
+				ResourceID:     profile.ID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+				Metadata: map[string]any{
+					"backend_type": profile.BackendType,
+					"is_default":   profile.IsDefault,
+				},
+			})
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, profile)
 	}
 }
