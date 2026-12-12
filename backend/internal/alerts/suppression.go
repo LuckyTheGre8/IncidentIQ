@@ -104,6 +104,15 @@ func MatchesLabels(matcher, target map[string]string) bool {
 	return true
 }
 
+func extractEventEnvironment(labels map[string]string) string {
+	for _, k := range []string{"deployment_environment_name", "deployment_environment", "environment", "env"} {
+		if v := strings.TrimSpace(labels[k]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // CreateMaintenanceWindow validates bounds and persists a scoped maintenance window.
 func (s *SuppressionService) CreateMaintenanceWindow(
 	ctx context.Context,
@@ -213,10 +222,7 @@ func (s *SuppressionService) EvaluateSuppression(ctx context.Context, ev AlertEv
 			continue
 		}
 		if w.Environment != "" {
-			evEnv := strings.TrimSpace(ev.Labels["environment"])
-			if evEnv == "" {
-				evEnv = strings.TrimSpace(ev.Labels["env"])
-			}
+			evEnv := extractEventEnvironment(ev.Labels)
 			if !strings.EqualFold(w.Environment, evEnv) {
 				continue
 			}
