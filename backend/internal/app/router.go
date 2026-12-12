@@ -210,6 +210,9 @@ func NewHandler(deps Dependencies) http.Handler {
 
 			mux.Handle("GET /api/v1/incidents", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidents(incRepo))))
 			mux.Handle("POST /api/v1/incidents", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncident(deps.Pool, incRepo, svcRepo, alertsRepo, auditRepo))))
+			mux.Handle("GET /api/v1/incidents/templates", orgPerm(auth.PermRead, http.HandlerFunc(handleListIncidentTemplates(incWorkflow))))
+			mux.Handle("POST /api/v1/incidents/templates", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateIncidentTemplate(incWorkflow))))
+			mux.Handle("POST /api/v1/incidents/from-template", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleCreateIncidentFromTemplate(incWorkflow))))
 			mux.Handle("GET /api/v1/incidents/{incidentID}", orgPerm(auth.PermRead, http.HandlerFunc(handleGetIncident(incRepo, correlator))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/correlate", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleRunIncidentCorrelation(correlator))))
 			mux.Handle("PATCH /api/v1/incidents/{incidentID}", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handlePatchIncident(incWorkflow))))
@@ -2120,5 +2123,115 @@ func handleGetNoiseAnalytics(svc *alerts.SuppressionService) http.HandlerFunc {
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusOK, rep)
+	}
+}
+
+func handleListIncidentTemplates(wf *incidents.WorkflowService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		items, err := wf.ListTemplates(r.Context(), tc.OrganizationID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list incident templates")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleCreateIncidentTemplate(wf *incidents.WorkflowService) http.HandlerFunc {
+	type reqBody struct {
+		Name               string                  `json:"name"`
+		Description        string                  `json:"description"`
+		DefaultSeverity    string                  `json:"default_severity"`
+		DefaultTitlePrefix string                  `json:"default_title_prefix"`
+		Checklist          []string                `json:"checklist"`
+		RunbookLinks       []incidents.RunbookLink `json:"runbook_links"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		tpl, err := wf.CreateTemplate(r.Context(), tc.OrganizationID, tc.UserID, incidents.CreateTemplateParams{
+			Name:               body.Name,
+			Description:        body.Description,
+			DefaultSeverity:    body.DefaultSeverity,
+			DefaultTitlePrefix: body.DefaultTitlePrefix,
+			Checklist:          body.Checklist,
+			RunbookLinks:       body.RunbookLinks,
+		}, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			switch {
+			case errors.Is(err, incidents.ErrInvalidTemplate):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			case errors.Is(err, database.ErrConflict):
+				httpserver.WriteError(w, r, http.StatusConflict, "conflict", "incident template name already exists")
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create incident template")
+			}
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, tpl)
+	}
+}
+
+func handleCreateIncidentFromTemplate(wf *incidents.WorkflowService) http.HandlerFunc {
+	type reqBody struct {
+		TemplateID string `json:"template_id"`
+		ServiceID  string `json:"service_id"`
+		Title      string `json:"title"`
+		Severity   string `json:"severity"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || wf == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident workflow service unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		tplID, err := uuid.Parse(strings.TrimSpace(body.TemplateID))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "valid template_id is required")
+			return
+		}
+		var svcID *uuid.UUID
+		if strings.TrimSpace(body.ServiceID) != "" {
+			parsed, err := uuid.Parse(strings.TrimSpace(body.ServiceID))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			svcID = &parsed
+		}
+		inc, err := wf.CreateIncidentFromTemplate(r.Context(), tc.OrganizationID, tc.UserID, incidents.CreateFromTemplateParams{
+			TemplateID: tplID,
+			ServiceID:  svcID,
+			Title:      body.Title,
+			Severity:   body.Severity,
+		}, logging.RequestIDFromContext(r.Context()))
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "template or service not found")
+			case errors.Is(err, incidents.ErrInvalidSeverity):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create incident from template")
+			}
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, inc)
 	}
 }
