@@ -103,7 +103,7 @@ func RunTraffic(ctx context.Context, cfg LoadConfig, client *http.Client) (LoadR
 	}
 
 	endpoint := strings.TrimRight(cfg.TargetBaseURL, "/") + "/api/checkout"
-	payload, _ := json.Marshal(map[string]any{"item_id": "sku-keyboard", "quantity": 1})
+	payload, _ := json.Marshal(map[string]any{"item_id": "sku-widget", "quantity": 1})
 
 	interval := time.Second / time.Duration(cfg.RequestsPerSecond)
 	latencies := make([]float64, 0, cfg.Requests)
