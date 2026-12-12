@@ -29,6 +29,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/logging"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/security"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/services"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/slo"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/topology"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -68,6 +69,8 @@ func NewHandler(deps Dependencies) http.Handler {
 	var aiSvc *ai.InvestigationService
 	var notifRepo *notifications.Repository
 	var notifDispatcher *notifications.Dispatcher
+	var sloRepo *slo.Repository
+	var sloSvc *slo.Service
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -114,6 +117,8 @@ func NewHandler(deps Dependencies) http.Handler {
 		}, nil)
 		slackAdapter := notifications.NewSlackAdapter(10 * time.Second)
 		notifDispatcher = notifications.NewDispatcher(deps.Pool, notifRepo, incRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter)
+		sloRepo = slo.NewRepository(deps.Pool, svcRepo)
+		sloSvc = slo.NewService(deps.Pool, sloRepo)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -222,6 +227,9 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/escalations", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleCreateEscalationPolicy(notifRepo, auditRepo))))
 			mux.Handle("GET /api/v1/notifications/preferences", orgPerm(auth.PermRead, http.HandlerFunc(handleListNotificationPreferences(notifRepo))))
 			mux.Handle("PUT /api/v1/notifications/preferences", orgPerm(auth.PermRead, http.HandlerFunc(handleUpsertNotificationPreference(notifRepo))))
+			mux.Handle("GET /api/v1/slos", orgPerm(auth.PermRead, http.HandlerFunc(handleListSLOs(sloRepo, sloSvc))))
+			mux.Handle("POST /api/v1/slos", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateSLO(sloRepo, auditRepo))))
+			mux.Handle("GET /api/v1/slos/{sloID}/compliance", orgPerm(auth.PermRead, http.HandlerFunc(handleGetSLOCompliance(sloSvc))))
 
 			mux.Handle("GET /api/v1/audit", orgPerm(auth.PermAuditRead, http.HandlerFunc(handleListAudit(auditRepo))))
 
@@ -1764,5 +1772,133 @@ func handleUpsertNotificationPreference(repo *notifications.Repository) http.Han
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusOK, pref)
+	}
+}
+
+func handleListSLOs(repo *slo.Repository, svc *slo.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "slo repository unavailable")
+			return
+		}
+		var svcID *uuid.UUID
+		if rawSvc := strings.TrimSpace(r.URL.Query().Get("service_id")); rawSvc != "" {
+			parsed, err := uuid.Parse(rawSvc)
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			svcID = &parsed
+		}
+		defs, err := repo.ListDefinitions(r.Context(), tc.OrganizationID, svcID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list slo definitions")
+			return
+		}
+		var compliance []slo.ComplianceReport
+		if svc != nil && strings.EqualFold(r.URL.Query().Get("include_compliance"), "true") {
+			compliance, _ = svc.ListComplianceReports(r.Context(), tc.OrganizationID, svcID, time.Now().UTC())
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+			"items":      defs,
+			"compliance": compliance,
+		})
+	}
+}
+
+func handleCreateSLO(repo *slo.Repository, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		ServiceID          string   `json:"service_id"`
+		Name               string   `json:"name"`
+		Description        string   `json:"description"`
+		SLIType            string   `json:"sli_type"`
+		TargetPercent      float64  `json:"target_percent"`
+		WindowDays         int      `json:"window_days"`
+		LatencyThresholdMs int      `json:"latency_threshold_ms"`
+		ExcludedSeverities []string `json:"excluded_severities"`
+		Enabled            *bool    `json:"enabled"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || repo == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "slo repository unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		svcID, err := uuid.Parse(strings.TrimSpace(body.ServiceID))
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "valid service_id is required")
+			return
+		}
+		def, err := repo.CreateDefinition(r.Context(), tc.OrganizationID, slo.CreateDefinitionParams{
+			ServiceID:          svcID,
+			Name:               body.Name,
+			Description:        body.Description,
+			SLIType:            body.SLIType,
+			TargetPercent:      body.TargetPercent,
+			WindowDays:         body.WindowDays,
+			LatencyThresholdMs: body.LatencyThresholdMs,
+			ExcludedSeverities: body.ExcludedSeverities,
+			Enabled:            body.Enabled,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, database.ErrNotFound):
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "service not found")
+			case errors.Is(err, slo.ErrInvalidDefinition):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			case errors.Is(err, database.ErrConflict):
+				httpserver.WriteError(w, r, http.StatusConflict, "conflict", "slo definition name already exists for service")
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create slo definition")
+			}
+			return
+		}
+		if auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "slo.created",
+				ResourceType:   "slo_definition",
+				ResourceID:     def.ID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+				Metadata: map[string]any{
+					"service_id":     def.ServiceID.String(),
+					"sli_type":       def.SLIType,
+					"target_percent": def.TargetPercent,
+				},
+			})
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, def)
+	}
+}
+
+func handleGetSLOCompliance(svc *slo.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "slo service unavailable")
+			return
+		}
+		sloID, ok := parsePathUUID(w, r, "sloID")
+		if !ok {
+			return
+		}
+		rep, err := svc.EvaluateDefinition(r.Context(), tc.OrganizationID, sloID, time.Now().UTC())
+		if err != nil {
+			if errors.Is(err, database.ErrNotFound) {
+				httpserver.WriteError(w, r, http.StatusNotFound, httpserver.CodeNotFound, "slo definition not found")
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to evaluate slo compliance")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, rep)
 	}
 }
