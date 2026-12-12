@@ -154,6 +154,158 @@ services:
     networks:
       - incidentiq_net
 
+  # IncidentIQ Go control-plane database migrations (enabled via `--profile app`).
+  migrate:
+    build:
+      context: .
+      dockerfile: deploy/docker/backend.Dockerfile
+    profiles: ["app"]
+    entrypoint: ["/usr/local/bin/incidentiq-migrate"]
+    command: ["up"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-incidentiq_dev}:${POSTGRES_PASSWORD:-incidentiq_local_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-incidentiq}?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - incidentiq_net
+
+  # IncidentIQ Go API control plane (enabled via `--profile app`).
+  api:
+    build:
+      context: .
+      dockerfile: deploy/docker/backend.Dockerfile
+    profiles: ["app"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      INCIDENTIQ_ENV: ${INCIDENTIQ_ENV:-development}
+      API_HOST: 0.0.0.0
+      API_PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-incidentiq_dev}:${POSTGRES_PASSWORD:-incidentiq_local_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-incidentiq}?sslmode=disable
+      LOCAL_DEV_AUTH_ENABLED: ${LOCAL_DEV_AUTH_ENABLED:-true}
+      LOCAL_DEV_AUTH_SECRET: ${LOCAL_DEV_AUTH_SECRET:-incidentiq-local-dev-secret-change-me-32chars}
+      WEBHOOK_SHARED_SECRET: ${WEBHOOK_SHARED_SECRET:-incidentiq-local-webhook-secret-change-me-32chars}
+      NOTIFICATION_SECRET_KEY: ${NOTIFICATION_SECRET_KEY:-local-dev-notification-secret-key-change-me}
+      PROMETHEUS_URL: http://prometheus:9090
+      LOKI_URL: http://loki:3100
+      TEMPO_URL: http://tempo:3200
+      AI_ENGINE_URL: http://ai-engine:8000
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - incidentiq_net
+
+  # IncidentIQ background outbox/notification worker (enabled via `--profile app`).
+  worker:
+    build:
+      context: .
+      dockerfile: deploy/docker/backend.Dockerfile
+    profiles: ["app"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/usr/local/bin/incidentiq-worker"]
+    environment:
+      INCIDENTIQ_ENV: ${INCIDENTIQ_ENV:-development}
+      DATABASE_URL: postgres://${POSTGRES_USER:-incidentiq_dev}:${POSTGRES_PASSWORD:-incidentiq_local_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-incidentiq}?sslmode=disable
+      WEBHOOK_SHARED_SECRET: ${WEBHOOK_SHARED_SECRET:-incidentiq-local-webhook-secret-change-me-32chars}
+      NOTIFICATION_SECRET_KEY: ${NOTIFICATION_SECRET_KEY:-local-dev-notification-secret-key-change-me}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - incidentiq_net
+
+  # Python AI Investigation service (enabled via `--profile app`).
+  ai-engine:
+    build:
+      context: .
+      dockerfile: deploy/docker/ai-engine.Dockerfile
+    profiles: ["app"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      AI_ENGINE_ENV: ${AI_ENGINE_ENV:-development}
+      AI_PROVIDER: ${AI_PROVIDER:-mock}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:1234/v1}
+      LLM_MODEL: ${LLM_MODEL:-local-model}
+      AI_REQUEST_TIMEOUT_SECONDS: ${AI_REQUEST_TIMEOUT_SECONDS:-30}
+    ports:
+      - "127.0.0.1:${AI_ENGINE_PORT:-8000}:8000"
+    networks:
+      - incidentiq_net
+
+  # React/TypeScript operator console (enabled via `--profile app`).
+  web:
+    build:
+      context: .
+      dockerfile: deploy/docker/frontend.Dockerfile
+    profiles: ["app"]
+    restart: unless-stopped
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "127.0.0.1:5173:8080"
+    depends_on:
+      - api
+    networks:
+      - incidentiq_net
+
+  # Isolated Failure Simulation Lab demo services (enabled via `--profile demo`).
+  orders-service:
+    build:
+      context: .
+      dockerfile: deploy/docker/demo.Dockerfile
+    profiles: ["demo"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/usr/local/bin/orders-service"]
+    environment:
+      ENVIRONMENT: demo
+      DEMO_LAB_ENABLED: "true"
+      ORDERS_SERVICE_ADDR: 0.0.0.0:8091
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    networks:
+      - incidentiq_net
+
+  checkout-api:
+    build:
+      context: .
+      dockerfile: deploy/docker/demo.Dockerfile
+    profiles: ["demo"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/usr/local/bin/checkout-api"]
+    environment:
+      ENVIRONMENT: demo
+      DEMO_LAB_ENABLED: "true"
+      CHECKOUT_API_ADDR: 0.0.0.0:8090
+      ORDERS_SERVICE_URL: http://orders-service:8091
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    ports:
+      - "127.0.0.1:8090:8090"
+    depends_on:
+      - orders-service
+    networks:
+      - incidentiq_net
+
 volumes:
   incidentiq_postgres_data:
     name: incidentiq_postgres_data

@@ -1,0 +1,16 @@
+.git
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.venv
+**/venv
+**/*.exe
+**/*.test
+**/*.out
+tmp/
+data/
+observability/alertmanager/secrets/*
