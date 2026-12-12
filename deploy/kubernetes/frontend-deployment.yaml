@@ -1,0 +1,60 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: incidentiq-web
+  namespace: incidentiq
+spec:
+  selector:
+    app: incidentiq-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incidentiq-web
+  namespace: incidentiq
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: incidentiq-web
+  template:
+    metadata:
+      labels:
+        app: incidentiq-web
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+      containers:
+        - name: web
+          image: ghcr.io/luckythegre8/incidentiq-web:1.0.0-rc.1
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "128Mi"
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3

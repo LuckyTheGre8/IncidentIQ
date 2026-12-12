@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: incidentiq-config
+  namespace: incidentiq
+data:
+  INCIDENTIQ_ENV: "production"
+  LOG_LEVEL: "info"
+  API_HOST: "0.0.0.0"
+  API_PORT: "8080"
+  LOCAL_DEV_AUTH_ENABLED: "false"
+  OIDC_ISSUER_URL: "https://auth.example.com"
+  OIDC_AUDIENCE: "incidentiq-api"
+  AI_ENGINE_URL: "http://incidentiq-ai-engine:8000"
+  AI_REQUEST_TIMEOUT: "30s"
+  AI_ENGINE_ENV: "production"
+  AI_PROVIDER: "openai_compatible"
+  LLM_BASE_URL: "http://llm-gateway.incidentiq.svc.cluster.local:1234/v1"
+  LLM_MODEL: "local-model"
+  AI_REQUEST_TIMEOUT_SECONDS: "30"
+  EVIDENCE_QUERY_TIMEOUT: "5s"
+  EVIDENCE_MAX_TIME_RANGE: "6h"
+  EVIDENCE_MAX_RESULTS: "50"

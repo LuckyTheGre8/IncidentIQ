@@ -1,0 +1,86 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: incidentiq-api
+  namespace: incidentiq
+spec:
+  selector:
+    app: incidentiq-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incidentiq-api
+  namespace: incidentiq
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: incidentiq-api
+  template:
+    metadata:
+      labels:
+        app: incidentiq-api
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: api
+          image: ghcr.io/luckythegre8/incidentiq-backend:1.0.0-rc.1
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: incidentiq-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: incidentiq-secrets
+                  key: DATABASE_URL
+            - name: WEBHOOK_SHARED_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: incidentiq-secrets
+                  key: WEBHOOK_SHARED_SECRET
+            - name: NOTIFICATION_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: incidentiq-secrets
+                  key: NOTIFICATION_SECRET_KEY
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "150m"
+              memory: "192Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8080
+            failureThreshold: 12
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8080
+            periodSeconds: 15
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /api/v1/ready
+              port: 8080
+            periodSeconds: 10
+            timeoutSeconds: 3

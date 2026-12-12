@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incidentiq-worker
+  namespace: incidentiq
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: incidentiq-worker
+  template:
+    metadata:
+      labels:
+        app: incidentiq-worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: worker
+          image: ghcr.io/luckythegre8/incidentiq-backend:1.0.0-rc.1
+          command: ["/usr/local/bin/incidentiq-worker"]
+          envFrom:
+            - configMapRef:
+                name: incidentiq-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: incidentiq-secrets
+                  key: DATABASE_URL
+            - name: WEBHOOK_SHARED_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: incidentiq-secrets
+                  key: WEBHOOK_SHARED_SECRET
+            - name: NOTIFICATION_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: incidentiq-secrets
+                  key: NOTIFICATION_SECRET_KEY
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "384Mi"
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/incidentiq-worker", "-h"]
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/incidentiq-migrate", "status"]
+            initialDelaySeconds: 10
+            periodSeconds: 30
