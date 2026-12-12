@@ -73,6 +73,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var sloRepo *slo.Repository
 	var sloSvc *slo.Service
 	var analyticsRepo *analytics.Repository
+	var suppressionSvc *alerts.SuppressionService
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -122,6 +123,7 @@ func NewHandler(deps Dependencies) http.Handler {
 		sloRepo = slo.NewRepository(deps.Pool, svcRepo)
 		sloSvc = slo.NewService(deps.Pool, sloRepo)
 		analyticsRepo = analytics.NewRepository(deps.Pool, svcRepo, sloSvc)
+		suppressionSvc = alerts.NewSuppressionService(deps.Pool, auditRepo)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -191,6 +193,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("GET /api/v1/me", authChain(auth.MeHandler(userStore)))
 
 			mux.Handle("GET /api/v1/alerts", orgPerm(auth.PermRead, http.HandlerFunc(handleListAlerts(alertsRepo))))
+			mux.Handle("GET /api/v1/alerts/maintenance-windows", orgPerm(auth.PermRead, http.HandlerFunc(handleListMaintenanceWindows(suppressionSvc))))
+			mux.Handle("POST /api/v1/alerts/maintenance-windows", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateMaintenanceWindow(suppressionSvc, auditRepo))))
 
 			mux.Handle("GET /api/v1/services", orgPerm(auth.PermRead, http.HandlerFunc(handleListServices(svcRepo))))
 			mux.Handle("POST /api/v1/services", orgPerm(auth.PermServicesWrite, http.HandlerFunc(handleCreateService(svcRepo, auditRepo))))
@@ -1938,5 +1942,96 @@ func handleGetReliabilityReport(repo *analytics.Repository) http.HandlerFunc {
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusOK, rep)
+	}
+}
+
+func handleListMaintenanceWindows(svc *alerts.SuppressionService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "suppression service unavailable")
+			return
+		}
+		items, err := svc.ListMaintenanceWindows(r.Context(), tc.OrganizationID)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list maintenance windows")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	}
+}
+
+func handleCreateMaintenanceWindow(svc *alerts.SuppressionService, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		Name                  string            `json:"name"`
+		Reason                string            `json:"reason"`
+		ServiceID             string            `json:"service_id"`
+		Environment           string            `json:"environment"`
+		MatchLabels           map[string]string `json:"match_labels"`
+		StartsAt              time.Time         `json:"starts_at"`
+		EndsAt                time.Time         `json:"ends_at"`
+		AllowCriticalOverride bool              `json:"allow_critical_override"`
+		AllowSecurityOverride bool              `json:"allow_security_override"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "suppression service unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeJSONBody(w, r, &body) {
+			return
+		}
+		var svcID *uuid.UUID
+		if strings.TrimSpace(body.ServiceID) != "" {
+			parsed, err := uuid.Parse(strings.TrimSpace(body.ServiceID))
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			svcID = &parsed
+		}
+		win, err := svc.CreateMaintenanceWindow(r.Context(), tc.OrganizationID, tc.UserID, alerts.CreateMaintenanceWindowParams{
+			Name:                  body.Name,
+			Reason:                body.Reason,
+			ServiceID:             svcID,
+			Environment:           body.Environment,
+			MatchLabels:           body.MatchLabels,
+			StartsAt:              body.StartsAt,
+			EndsAt:                body.EndsAt,
+			AllowCriticalOverride: body.AllowCriticalOverride,
+			AllowSecurityOverride: body.AllowSecurityOverride,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, alerts.ErrInvalidSuppression):
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+			case errors.Is(err, database.ErrConflict):
+				httpserver.WriteError(w, r, http.StatusConflict, "conflict", "maintenance window name already exists")
+			default:
+				httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to create maintenance window")
+			}
+			return
+		}
+		if auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "alert.maintenance_window_created",
+				ResourceType:   "maintenance_window",
+				ResourceID:     win.ID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+				Metadata: map[string]any{
+					"starts_at":               win.StartsAt,
+					"ends_at":                 win.EndsAt,
+					"allow_critical_override": win.AllowCriticalOverride,
+					"allow_security_override": win.AllowSecurityOverride,
+				},
+			})
+		}
+		httpserver.WriteJSON(w, http.StatusCreated, win)
 	}
 }

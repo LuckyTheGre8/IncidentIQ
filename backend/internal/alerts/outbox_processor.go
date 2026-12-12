@@ -21,11 +21,12 @@ type AlertTransitionSink interface {
 // invokes any registered downstream sink (such as incident correlation), and updates
 // transactional outbox status and audit records on completion or dead-letter.
 type OutboxProcessor struct {
-	alerts *Repository
-	jobs   *jobs.Repository
-	audit  *audit.Repository
-	sink   AlertTransitionSink
-	logger *slog.Logger
+	alerts      *Repository
+	jobs        *jobs.Repository
+	audit       *audit.Repository
+	sink        AlertTransitionSink
+	suppression *SuppressionService
+	logger      *slog.Logger
 }
 
 // NewOutboxProcessor constructs a processor for ingested alert outbox jobs.
@@ -48,6 +49,11 @@ func NewOutboxProcessor(
 	}
 }
 
+// SetSuppressionService attaches a maintenance-window and inhibition evaluator to the processor.
+func (p *OutboxProcessor) SetSuppressionService(svc *SuppressionService) {
+	p.suppression = svc
+}
+
 // ProcessJob handles one alert_event.process job idempotently.
 func (p *OutboxProcessor) ProcessJob(ctx context.Context, job jobs.Job) error {
 	if p == nil || p.alerts == nil || p.jobs == nil {
@@ -64,7 +70,16 @@ func (p *OutboxProcessor) ProcessJob(ctx context.Context, job jobs.Job) error {
 		return fmt.Errorf("load alert event %s: %w", alertEventID, err)
 	}
 
-	if p.sink != nil {
+	suppressed := false
+	if p.suppression != nil {
+		var supErr error
+		suppressed, _, supErr = p.suppression.EvaluateSuppression(ctx, ev)
+		if supErr != nil {
+			return fmt.Errorf("evaluate alert suppression: %w", supErr)
+		}
+	}
+
+	if !suppressed && p.sink != nil {
 		if err := p.sink.HandleProcessedAlertEvent(ctx, ev); err != nil {
 			return fmt.Errorf("process alert transition (%s): %w", ev.Status, err)
 		}

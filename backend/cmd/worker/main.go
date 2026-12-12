@@ -132,6 +132,7 @@ func main() {
 		dispatcher: notifDispatcher,
 		groupCfg:   groupCfg,
 	}, logger)
+	processor.SetSuppressionService(alerts.NewSuppressionService(pool, auditRepo))
 
 	worker := jobs.NewWorker(jobsRepo, jobs.WorkerConfig{
 		BatchSize:      20,
