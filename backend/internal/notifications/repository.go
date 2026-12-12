@@ -19,6 +19,7 @@ import (
 const (
 	ChannelEmail        = "email"
 	ChannelSlackWebhook = "slack_webhook"
+	ChannelWebhook      = "webhook"
 
 	DeliveryPending    = "pending"
 	DeliverySent       = "sent"
@@ -28,13 +29,13 @@ const (
 )
 
 var (
-	ErrInvalidChannel = errors.New("invalid notification channel (must be email or slack_webhook)")
+	ErrInvalidChannel = errors.New("invalid notification channel (must be email, slack_webhook, or webhook)")
 	ErrInvalidTarget  = errors.New("invalid destination target configuration")
 )
 
 // IsValidChannel reports whether ch is a supported notification channel.
 func IsValidChannel(ch string) bool {
-	return ch == ChannelEmail || ch == ChannelSlackWebhook
+	return ch == ChannelEmail || ch == ChannelSlackWebhook || ch == ChannelWebhook
 }
 
 // Destination represents a tenant-scoped notification channel configuration.
@@ -125,6 +126,16 @@ func (r *Repository) CreateDestination(
 		parsed, err := url.Parse(secret)
 		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 			return Destination{}, fmt.Errorf("%w: valid http/https webhook secret URL is required for slack_webhook", ErrInvalidTarget)
+		}
+	case ChannelWebhook:
+		if _, err := ValidateWebhookTargetURL(targetCfg["url"]); err != nil {
+			return Destination{}, fmt.Errorf("%w: %v", ErrInvalidTarget, err)
+		}
+		if hdr := targetCfg["signature_header"]; hdr != "" && strings.ContainsAny(hdr, "\r\n: ") {
+			return Destination{}, fmt.Errorf("%w: invalid signature_header", ErrInvalidTarget)
+		}
+		if len(secret) < 16 {
+			return Destination{}, fmt.Errorf("%w: signing secret must be at least 16 characters for webhook", ErrInvalidTarget)
 		}
 	}
 

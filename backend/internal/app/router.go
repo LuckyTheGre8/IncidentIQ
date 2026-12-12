@@ -122,7 +122,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			From:     deps.Config.SMTPFrom,
 		}, nil)
 		slackAdapter := notifications.NewSlackAdapter(10 * time.Second)
-		notifDispatcher = notifications.NewDispatcher(deps.Pool, notifRepo, incRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter)
+		webhookAdapter := notifications.NewSignedWebhookAdapter(10 * time.Second)
+		notifDispatcher = notifications.NewDispatcher(deps.Pool, notifRepo, incRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter, webhookAdapter)
 		sloRepo = slo.NewRepository(deps.Pool, svcRepo)
 		sloSvc = slo.NewService(deps.Pool, sloRepo)
 		analyticsRepo = analytics.NewRepository(deps.Pool, svcRepo, sloSvc)

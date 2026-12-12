@@ -124,7 +124,8 @@ func main() {
 		From:     cfg.SMTPFrom,
 	}, nil)
 	slackAdapter := notifications.NewSlackAdapter(10 * time.Second)
-	notifDispatcher := notifications.NewDispatcher(pool, notifRepo, incidentsRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter)
+	webhookAdapter := notifications.NewSignedWebhookAdapter(10 * time.Second)
+	notifDispatcher := notifications.NewDispatcher(pool, notifRepo, incidentsRepo, jobsRepo, auditRepo, logger, emailAdapter, slackAdapter, webhookAdapter)
 	processor := alerts.NewOutboxProcessor(alertsRepo, jobsRepo, auditRepo, alertIncidentBridge{
 		grouping:   groupingSvc,
 		correlator: correlator,
