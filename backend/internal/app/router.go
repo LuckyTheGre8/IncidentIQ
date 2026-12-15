@@ -604,7 +604,36 @@ func handleListIncidents(repo *incidents.Repository) http.HandlerFunc {
 			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "incident repository unavailable")
 			return
 		}
-		items, err := repo.ListIncidents(r.Context(), tc.OrganizationID, 50, 0)
+		filter := incidents.IncidentFilter{
+			Status:   strings.TrimSpace(r.URL.Query().Get("status")),
+			Severity: strings.TrimSpace(r.URL.Query().Get("severity")),
+			Limit:    50,
+		}
+		if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+			parsed, err := strconv.Atoi(rawLimit)
+			if err != nil || parsed < 1 || parsed > 200 {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "limit must be between 1 and 200")
+				return
+			}
+			filter.Limit = parsed
+		}
+		if rawOffset := strings.TrimSpace(r.URL.Query().Get("offset")); rawOffset != "" {
+			parsed, err := strconv.Atoi(rawOffset)
+			if err != nil || parsed < 0 {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "offset must be >= 0")
+				return
+			}
+			filter.Offset = parsed
+		}
+		if rawSvc := strings.TrimSpace(r.URL.Query().Get("service_id")); rawSvc != "" {
+			parsed, err := uuid.Parse(rawSvc)
+			if err != nil {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, "invalid service_id")
+				return
+			}
+			filter.ServiceID = &parsed
+		}
+		items, err := repo.ListIncidentsFiltered(r.Context(), tc.OrganizationID, filter)
 		if err != nil {
 			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list incidents")
 			return

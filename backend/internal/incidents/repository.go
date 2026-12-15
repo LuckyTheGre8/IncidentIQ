@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
@@ -176,26 +177,58 @@ func scanIncidentRow(row pgx.Row) (Incident, error) {
 	return inc, err
 }
 
+// IncidentFilter scopes ListIncidentsFiltered queries using index-aligned predicates.
+type IncidentFilter struct {
+	Status    string
+	Severity  string
+	ServiceID *uuid.UUID
+	Limit     int
+	Offset    int
+}
+
 // ListIncidents lists incidents scoped strictly to orgID with bounded pagination.
 func (r *Repository) ListIncidents(ctx context.Context, orgID uuid.UUID, limit, offset int) ([]Incident, error) {
+	return r.ListIncidentsFiltered(ctx, orgID, IncidentFilter{Limit: limit, Offset: offset})
+}
+
+// ListIncidentsFiltered queries incidents scoped strictly to orgID with optional indexed filters.
+func (r *Repository) ListIncidentsFiltered(ctx context.Context, orgID uuid.UUID, filter IncidentFilter) ([]Incident, error) {
+	limit := filter.Limit
 	if limit <= 0 {
 		limit = defaultListLimit
 	}
 	if limit > maxListLimit {
 		limit = maxListLimit
 	}
+	offset := filter.Offset
 	if offset < 0 {
 		offset = 0
 	}
 
-	rows, err := r.pool.Query(ctx, `
+	args := []any{orgID}
+	var q strings.Builder
+	q.WriteString(`
 		SELECT id, organization_id, service_id, incident_number, title, description, status, severity,
 		       assignee_user_id, opened_at, acknowledged_at, resolved_at, closed_at, created_at, updated_at
 		FROM incidents
-		WHERE organization_id = $1
-		ORDER BY opened_at DESC
-		LIMIT $2 OFFSET $3
-	`, orgID, limit, offset)
+		WHERE organization_id = $1`)
+
+	if s := strings.ToLower(strings.TrimSpace(filter.Status)); s != "" {
+		args = append(args, s)
+		fmt.Fprintf(&q, "\n\t\t  AND status = $%d", len(args))
+	}
+	if sv := strings.ToLower(strings.TrimSpace(filter.Severity)); sv != "" {
+		args = append(args, sv)
+		fmt.Fprintf(&q, "\n\t\t  AND severity = $%d", len(args))
+	}
+	if filter.ServiceID != nil {
+		args = append(args, *filter.ServiceID)
+		fmt.Fprintf(&q, "\n\t\t  AND service_id = $%d", len(args))
+	}
+	args = append(args, limit, offset)
+	fmt.Fprintf(&q, "\n\t\tORDER BY opened_at DESC\n\t\tLIMIT $%d OFFSET $%d", len(args)-1, len(args))
+
+	rows, err := r.pool.Query(ctx, q.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
 	}
