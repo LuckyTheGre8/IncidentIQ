@@ -23,6 +23,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/integrations"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/notifications"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/ops"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/organizations"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
@@ -78,6 +79,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var analyticsRepo *analytics.Repository
 	var suppressionSvc *alerts.SuppressionService
 	var diagSvc *integrations.DiagnosticsService
+	var retentionSvc *ops.RetentionService
 
 	if deps.Pool != nil {
 		orgRepo = organizations.NewRepository(deps.Pool)
@@ -144,6 +146,7 @@ func NewHandler(deps Dependencies) http.Handler {
 			notifDispatcher,
 			auditRepo,
 		)
+		retentionSvc, _ = ops.NewRetentionService(deps.Pool, ops.DefaultRetentionPolicy(), logger)
 	}
 
 	apiLimiter := security.NewRateLimiter(deps.Config.RateLimitRPS, deps.Config.RateLimitBurst)
@@ -264,6 +267,8 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/integrations/test/telemetry/{profileID}", orgPerm(auth.PermIntegrationsManage, connectionTestLimiter.Middleware(http.HandlerFunc(handleTestTelemetryProfile(diagSvc)))))
 			mux.Handle("POST /api/v1/integrations/test/notifications/{destinationID}", orgPerm(auth.PermIntegrationsManage, connectionTestLimiter.Middleware(http.HandlerFunc(handleTestNotificationDestination(diagSvc)))))
 			mux.Handle("GET /api/v1/ops/metrics", orgPerm(auth.PermRead, http.HandlerFunc(handleGetOpsMetrics(ingestSvc, jobsRepo))))
+			mux.Handle("POST /api/v1/ops/retention/run", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleRunRetentionPass(retentionSvc, auditRepo))))
+			mux.Handle("GET /api/v1/ops/retention/archives", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleListRetentionArchives(retentionSvc))))
 			mux.Handle("GET /api/v1/notifications/deliveries", orgPerm(auth.PermRead, http.HandlerFunc(handleListNotificationDeliveries(notifRepo))))
 			mux.Handle("POST /api/v1/notifications/deliveries/{deliveryID}/retry", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleRetryNotificationDelivery(notifDispatcher))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/notify", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleNotifyIncident(notifDispatcher))))
@@ -2650,5 +2655,65 @@ func handleGetOpsMetrics(ingestSvc *alerts.IngestionService, jobsRepo *jobs.Repo
 			"job_queue":           queueStats,
 			"backpressure_active": backpressureActive,
 		})
+	}
+}
+
+func handleRunRetentionPass(svc *ops.RetentionService, auditRepo *audit.Repository) http.HandlerFunc {
+	type reqBody struct {
+		DryRun bool                 `json:"dry_run"`
+		Policy *ops.RetentionPolicy `json:"policy"`
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		tc, ok := auth.TenantFromContext(r.Context())
+		if !ok || svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "retention service unavailable")
+			return
+		}
+		var body reqBody
+		if !decodeOptionalJSONBody(w, r, &body) {
+			return
+		}
+		report, err := svc.RunPass(r.Context(), body.DryRun, time.Now().UTC(), body.Policy)
+		if err != nil {
+			if errors.Is(err, ops.ErrInvalidRetentionPolicy) {
+				httpserver.WriteError(w, r, http.StatusBadRequest, httpserver.CodeBadRequest, err.Error())
+				return
+			}
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to run retention pass")
+			return
+		}
+		if auditRepo != nil {
+			_, _ = auditRepo.Append(r.Context(), audit.AppendParams{
+				OrganizationID: tc.OrganizationID,
+				ActorUserID:    &tc.UserID,
+				ActorType:      "user",
+				Action:         "ops.retention.executed",
+				ResourceType:   "retention_archive_batch",
+				ResourceID:     tc.OrganizationID.String(),
+				Outcome:        "success",
+				RequestID:      logging.RequestIDFromContext(r.Context()),
+				Metadata: map[string]any{
+					"dry_run":           report.DryRun,
+					"total_deleted":     report.TotalDeleted,
+					"protected_skipped": report.TotalProtectedSkipped,
+				},
+			})
+		}
+		httpserver.WriteJSON(w, http.StatusOK, report)
+	}
+}
+
+func handleListRetentionArchives(svc *ops.RetentionService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if svc == nil {
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, httpserver.CodeServiceUnavailable, "retention service unavailable")
+			return
+		}
+		items, err := svc.ListArchiveBatches(r.Context(), 50)
+		if err != nil {
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to list retention archives")
+			return
+		}
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 	}
 }

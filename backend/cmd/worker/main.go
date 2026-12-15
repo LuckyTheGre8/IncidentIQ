@@ -15,6 +15,7 @@ import (
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/incidents"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/jobs"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/notifications"
+	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/ops"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/config"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/database"
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/platform/logging"
@@ -147,6 +148,9 @@ func main() {
 
 	worker.RegisterHandler(alerts.JobTypeProcessAlertEvent, processor.ProcessJob)
 	worker.RegisterHandler(notifications.JobTypeDeliverNotification, notifDispatcher.ProcessJob)
+	if retentionSvc, retErr := ops.NewRetentionService(pool, ops.DefaultRetentionPolicy(), logger); retErr == nil {
+		worker.RegisterHandler(ops.JobTypeRetentionCleanup, retentionSvc.HandleRetentionJob)
+	}
 	worker.SetDeadLetterHook(func(ctx context.Context, job jobs.Job, reason string) {
 		processor.HandleDeadLetter(ctx, job, reason)
 		notifDispatcher.HandleDeadLetter(ctx, job, reason)
