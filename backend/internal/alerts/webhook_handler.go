@@ -205,12 +205,20 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	requestID := logging.RequestIDFromContext(r.Context())
 	res, err := h.ingestor.IngestAlertmanagerWebhook(r.Context(), target, payload, requestID)
 	if err != nil {
-		logging.FromContext(r.Context(), h.logger).Error("webhook ingestion failed",
-			slog.String("request_id", requestID),
-			slog.String("organization_id", target.OrganizationID.String()),
-			slog.String("error", security.RedactText(err.Error())),
-		)
-		httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to persist webhook alert events")
+		switch {
+		case errors.Is(err, ErrBatchLimitExceeded):
+			httpserver.WriteError(w, r, http.StatusRequestEntityTooLarge, httpserver.CodePayloadTooLarge, err.Error())
+		case errors.Is(err, ErrBackpressureActive):
+			w.Header().Set("Retry-After", "5")
+			httpserver.WriteError(w, r, http.StatusServiceUnavailable, "backpressure_active", err.Error())
+		default:
+			logging.FromContext(r.Context(), h.logger).Error("webhook ingestion failed",
+				slog.String("request_id", requestID),
+				slog.String("organization_id", target.OrganizationID.String()),
+				slog.String("error", security.RedactText(err.Error())),
+			)
+			httpserver.WriteError(w, r, http.StatusInternalServerError, httpserver.CodeInternalError, "failed to persist webhook alert events")
+		}
 		return
 	}
 

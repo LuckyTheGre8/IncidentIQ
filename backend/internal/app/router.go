@@ -63,6 +63,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	var userStore auth.UserStore
 	var auditRecorder auth.AuditRecorder
 	var webhookIngestor alerts.WebhookIngestor
+	var ingestSvc *alerts.IngestionService
 	var incWorkflow *incidents.WorkflowService
 	var depRepo *deployments.Repository
 	var topoBuilder *topology.Builder
@@ -87,7 +88,9 @@ func NewHandler(deps Dependencies) http.Handler {
 		auditRepo = audit.NewRepository(deps.Pool)
 		userStore = orgRepo
 		auditRecorder = auditRepo
-		webhookIngestor = alerts.NewIngestionService(deps.Pool, alertsRepo, svcRepo, jobsRepo, auditRepo, logger)
+		ingestSvc = alerts.NewIngestionService(deps.Pool, alertsRepo, svcRepo, jobsRepo, auditRepo, logger)
+		ingestSvc.ConfigureControls(deps.Config.IngestionMaxPendingJobs, deps.Config.WebhookBatchMaxAlerts)
+		webhookIngestor = ingestSvc
 		incWorkflow = incidents.NewWorkflowService(deps.Pool, incRepo, svcRepo, orgRepo, auditRepo, logger)
 		depRepo = deployments.NewRepository(deps.Pool, svcRepo)
 		topoBuilder = topology.NewBuilder(svcRepo)
@@ -260,6 +263,7 @@ func NewHandler(deps Dependencies) http.Handler {
 			mux.Handle("POST /api/v1/integrations/test/ai", orgPerm(auth.PermIntegrationsManage, connectionTestLimiter.Middleware(http.HandlerFunc(handleTestAIProvider(diagSvc)))))
 			mux.Handle("POST /api/v1/integrations/test/telemetry/{profileID}", orgPerm(auth.PermIntegrationsManage, connectionTestLimiter.Middleware(http.HandlerFunc(handleTestTelemetryProfile(diagSvc)))))
 			mux.Handle("POST /api/v1/integrations/test/notifications/{destinationID}", orgPerm(auth.PermIntegrationsManage, connectionTestLimiter.Middleware(http.HandlerFunc(handleTestNotificationDestination(diagSvc)))))
+			mux.Handle("GET /api/v1/ops/metrics", orgPerm(auth.PermRead, http.HandlerFunc(handleGetOpsMetrics(ingestSvc, jobsRepo))))
 			mux.Handle("GET /api/v1/notifications/deliveries", orgPerm(auth.PermRead, http.HandlerFunc(handleListNotificationDeliveries(notifRepo))))
 			mux.Handle("POST /api/v1/notifications/deliveries/{deliveryID}/retry", orgPerm(auth.PermIntegrationsManage, http.HandlerFunc(handleRetryNotificationDelivery(notifDispatcher))))
 			mux.Handle("POST /api/v1/incidents/{incidentID}/notify", orgPerm(auth.PermIncidentsWrite, http.HandlerFunc(handleNotifyIncident(notifDispatcher))))
@@ -2628,5 +2632,23 @@ func handleTestNotificationDestination(diagSvc *integrations.DiagnosticsService)
 			return
 		}
 		httpserver.WriteJSON(w, http.StatusOK, res)
+	}
+}
+
+func handleGetOpsMetrics(ingestSvc *alerts.IngestionService, jobsRepo *jobs.Repository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		snap := ingestSvc.MetricsSnapshot()
+		var queueStats jobs.QueueDepthStats
+		if jobsRepo != nil {
+			if st, err := jobsRepo.QueueDepthStats(r.Context()); err == nil {
+				queueStats = st
+			}
+		}
+		backpressureActive := snap.MaxPendingJobs > 0 && int(queueStats.Pending) >= snap.MaxPendingJobs
+		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+			"ingestion":           snap,
+			"job_queue":           queueStats,
+			"backpressure_active": backpressureActive,
+		})
 	}
 }

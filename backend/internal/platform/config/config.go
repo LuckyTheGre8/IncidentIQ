@@ -53,44 +53,46 @@ func (s Secret) Value() string {
 
 // Config holds validated runtime configuration for the IncidentIQ API server.
 type Config struct {
-	Env                   string
-	LogLevel              string
-	APIHost               string
-	APIPort               int
-	LocalDevAuthEnabled   bool
-	LocalDevAuthSecret    Secret
-	OIDCIssuerURL         string
-	OIDCAudience          string
-	WebhookSharedSecret   Secret
-	DatabaseURL           Secret
-	ReadHeaderTimeout     time.Duration
-	ReadTimeout           time.Duration
-	WriteTimeout          time.Duration
-	IdleTimeout           time.Duration
-	ShutdownTimeout       time.Duration
-	MaxBodyBytes          int64
-	WebhookMaxBodyBytes   int64
-	WebhookReplayWindow   time.Duration
-	RateLimitRPS          float64
-	RateLimitBurst        int
-	WebhookRateLimitRPS   float64
-	WebhookRateLimitBurst int
-	CORSAllowedOrigins    []string
-	PrometheusURL         string
-	LokiURL               string
-	TempoURL              string
-	GrafanaURL            string
-	EvidenceQueryTimeout  time.Duration
-	EvidenceMaxTimeRange  time.Duration
-	EvidenceMaxResults    int
-	AIEngineURL           string
-	AIRequestTimeout      time.Duration
-	NotificationSecretKey Secret
-	SMTPHost              string
-	SMTPPort              int
-	SMTPUsername          string
-	SMTPPassword          Secret
-	SMTPFrom              string
+	Env                     string
+	LogLevel                string
+	APIHost                 string
+	APIPort                 int
+	LocalDevAuthEnabled     bool
+	LocalDevAuthSecret      Secret
+	OIDCIssuerURL           string
+	OIDCAudience            string
+	WebhookSharedSecret     Secret
+	DatabaseURL             Secret
+	ReadHeaderTimeout       time.Duration
+	ReadTimeout             time.Duration
+	WriteTimeout            time.Duration
+	IdleTimeout             time.Duration
+	ShutdownTimeout         time.Duration
+	MaxBodyBytes            int64
+	WebhookMaxBodyBytes     int64
+	WebhookReplayWindow     time.Duration
+	RateLimitRPS            float64
+	RateLimitBurst          int
+	WebhookRateLimitRPS     float64
+	WebhookRateLimitBurst   int
+	IngestionMaxPendingJobs int
+	WebhookBatchMaxAlerts   int
+	CORSAllowedOrigins      []string
+	PrometheusURL           string
+	LokiURL                 string
+	TempoURL                string
+	GrafanaURL              string
+	EvidenceQueryTimeout    time.Duration
+	EvidenceMaxTimeRange    time.Duration
+	EvidenceMaxResults      int
+	AIEngineURL             string
+	AIRequestTimeout        time.Duration
+	NotificationSecretKey   Secret
+	SMTPHost                string
+	SMTPPort                int
+	SMTPUsername            string
+	SMTPPassword            Secret
+	SMTPFrom                string
 }
 
 // Load reads configuration from process environment variables and validates it.
@@ -101,42 +103,44 @@ func Load() (Config, error) {
 // LoadFromEnv reads configuration using the supplied lookup function and validates it.
 func LoadFromEnv(getenv func(string) string) (Config, error) {
 	cfg := Config{
-		Env:                   defaultString(getenv("INCIDENTIQ_ENV"), EnvDevelopment),
-		LogLevel:              strings.ToLower(defaultString(getenv("LOG_LEVEL"), "info")),
-		APIHost:               defaultString(getenv("API_HOST"), "127.0.0.1"),
-		APIPort:               8080,
-		LocalDevAuthSecret:    Secret(strings.TrimSpace(getenv("LOCAL_DEV_AUTH_SECRET"))),
-		OIDCIssuerURL:         strings.TrimSpace(getenv("OIDC_ISSUER_URL")),
-		OIDCAudience:          strings.TrimSpace(getenv("OIDC_AUDIENCE")),
-		WebhookSharedSecret:   Secret(strings.TrimSpace(getenv("WEBHOOK_SHARED_SECRET"))),
-		DatabaseURL:           Secret(strings.TrimSpace(getenv("DATABASE_URL"))),
-		ReadHeaderTimeout:     5 * time.Second,
-		ReadTimeout:           15 * time.Second,
-		WriteTimeout:          30 * time.Second,
-		IdleTimeout:           60 * time.Second,
-		ShutdownTimeout:       15 * time.Second,
-		MaxBodyBytes:          1 << 20,   // 1 MiB
-		WebhookMaxBodyBytes:   512 << 10, // 512 KiB
-		WebhookReplayWindow:   5 * time.Minute,
-		RateLimitRPS:          20,
-		RateLimitBurst:        40,
-		WebhookRateLimitRPS:   10,
-		WebhookRateLimitBurst: 20,
-		PrometheusURL:         strings.TrimRight(strings.TrimSpace(getenv("PROMETHEUS_URL")), "/"),
-		LokiURL:               strings.TrimRight(strings.TrimSpace(getenv("LOKI_URL")), "/"),
-		TempoURL:              strings.TrimRight(strings.TrimSpace(getenv("TEMPO_URL")), "/"),
-		GrafanaURL:            strings.TrimRight(strings.TrimSpace(getenv("GRAFANA_URL")), "/"),
-		EvidenceQueryTimeout:  5 * time.Second,
-		EvidenceMaxTimeRange:  6 * time.Hour,
-		EvidenceMaxResults:    50,
-		AIEngineURL:           strings.TrimRight(strings.TrimSpace(getenv("AI_ENGINE_URL")), "/"),
-		AIRequestTimeout:      30 * time.Second,
-		NotificationSecretKey: Secret(strings.TrimSpace(getenv("NOTIFICATION_SECRET_KEY"))),
-		SMTPHost:              strings.TrimSpace(getenv("SMTP_HOST")),
-		SMTPPort:              587,
-		SMTPUsername:          strings.TrimSpace(getenv("SMTP_USERNAME")),
-		SMTPPassword:          Secret(strings.TrimSpace(getenv("SMTP_PASSWORD"))),
-		SMTPFrom:              strings.TrimSpace(getenv("SMTP_FROM")),
+		Env:                     defaultString(getenv("INCIDENTIQ_ENV"), EnvDevelopment),
+		LogLevel:                strings.ToLower(defaultString(getenv("LOG_LEVEL"), "info")),
+		APIHost:                 defaultString(getenv("API_HOST"), "127.0.0.1"),
+		APIPort:                 8080,
+		LocalDevAuthSecret:      Secret(strings.TrimSpace(getenv("LOCAL_DEV_AUTH_SECRET"))),
+		OIDCIssuerURL:           strings.TrimSpace(getenv("OIDC_ISSUER_URL")),
+		OIDCAudience:            strings.TrimSpace(getenv("OIDC_AUDIENCE")),
+		WebhookSharedSecret:     Secret(strings.TrimSpace(getenv("WEBHOOK_SHARED_SECRET"))),
+		DatabaseURL:             Secret(strings.TrimSpace(getenv("DATABASE_URL"))),
+		ReadHeaderTimeout:       5 * time.Second,
+		ReadTimeout:             15 * time.Second,
+		WriteTimeout:            30 * time.Second,
+		IdleTimeout:             60 * time.Second,
+		ShutdownTimeout:         15 * time.Second,
+		MaxBodyBytes:            1 << 20,   // 1 MiB
+		WebhookMaxBodyBytes:     512 << 10, // 512 KiB
+		WebhookReplayWindow:     5 * time.Minute,
+		RateLimitRPS:            20,
+		RateLimitBurst:          40,
+		WebhookRateLimitRPS:     10,
+		WebhookRateLimitBurst:   20,
+		IngestionMaxPendingJobs: 5000,
+		WebhookBatchMaxAlerts:   100,
+		PrometheusURL:           strings.TrimRight(strings.TrimSpace(getenv("PROMETHEUS_URL")), "/"),
+		LokiURL:                 strings.TrimRight(strings.TrimSpace(getenv("LOKI_URL")), "/"),
+		TempoURL:                strings.TrimRight(strings.TrimSpace(getenv("TEMPO_URL")), "/"),
+		GrafanaURL:              strings.TrimRight(strings.TrimSpace(getenv("GRAFANA_URL")), "/"),
+		EvidenceQueryTimeout:    5 * time.Second,
+		EvidenceMaxTimeRange:    6 * time.Hour,
+		EvidenceMaxResults:      50,
+		AIEngineURL:             strings.TrimRight(strings.TrimSpace(getenv("AI_ENGINE_URL")), "/"),
+		AIRequestTimeout:        30 * time.Second,
+		NotificationSecretKey:   Secret(strings.TrimSpace(getenv("NOTIFICATION_SECRET_KEY"))),
+		SMTPHost:                strings.TrimSpace(getenv("SMTP_HOST")),
+		SMTPPort:                587,
+		SMTPUsername:            strings.TrimSpace(getenv("SMTP_USERNAME")),
+		SMTPPassword:            Secret(strings.TrimSpace(getenv("SMTP_PASSWORD"))),
+		SMTPFrom:                strings.TrimSpace(getenv("SMTP_FROM")),
 	}
 
 	var parseErrs []error
@@ -188,6 +192,8 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	parseIntField(getenv, "RATE_LIMIT_BURST", &cfg.RateLimitBurst, &parseErrs)
 	parseFloatField(getenv, "WEBHOOK_RATE_LIMIT_RPS", &cfg.WebhookRateLimitRPS, &parseErrs)
 	parseIntField(getenv, "WEBHOOK_RATE_LIMIT_BURST", &cfg.WebhookRateLimitBurst, &parseErrs)
+	parseIntField(getenv, "INGESTION_MAX_PENDING_JOBS", &cfg.IngestionMaxPendingJobs, &parseErrs)
+	parseIntField(getenv, "WEBHOOK_BATCH_MAX_ALERTS", &cfg.WebhookBatchMaxAlerts, &parseErrs)
 	parseDurationField(getenv, "EVIDENCE_QUERY_TIMEOUT", &cfg.EvidenceQueryTimeout, &parseErrs)
 	parseDurationField(getenv, "EVIDENCE_MAX_TIME_RANGE", &cfg.EvidenceMaxTimeRange, &parseErrs)
 	parseIntField(getenv, "EVIDENCE_MAX_RESULTS", &cfg.EvidenceMaxResults, &parseErrs)
@@ -278,6 +284,12 @@ func (c Config) Validate() error {
 	}
 	if c.WebhookRateLimitBurst < 1 {
 		errs = append(errs, errors.New("WEBHOOK_RATE_LIMIT_BURST must be at least 1"))
+	}
+	if c.IngestionMaxPendingJobs < 1 || c.IngestionMaxPendingJobs > 500000 {
+		errs = append(errs, errors.New("INGESTION_MAX_PENDING_JOBS must be between 1 and 500000"))
+	}
+	if c.WebhookBatchMaxAlerts < 1 || c.WebhookBatchMaxAlerts > 100 {
+		errs = append(errs, errors.New("WEBHOOK_BATCH_MAX_ALERTS must be between 1 and 100"))
 	}
 
 	for _, origin := range c.CORSAllowedOrigins {

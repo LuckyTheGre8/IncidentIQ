@@ -514,6 +514,54 @@ func (r *Repository) RequeueDeadLetterJob(ctx context.Context, orgID, jobID uuid
 	return nil
 }
 
+// QueueDepthStats summarizes current job queue backlog and oldest pending age for observability.
+type QueueDepthStats struct {
+	Pending             int64   `json:"pending"`
+	Leased              int64   `json:"leased"`
+	Completed           int64   `json:"completed"`
+	DeadLetter          int64   `json:"dead_letter"`
+	OldestPendingAgeSec float64 `json:"oldest_pending_age_seconds"`
+}
+
+// CountPendingBacklog returns queued pending jobs bounded by capLimit to protect ingestion latency.
+func (r *Repository) CountPendingBacklog(ctx context.Context, capLimit int) (int, error) {
+	if capLimit <= 0 {
+		capLimit = 5000
+	}
+	var count int
+	err := r.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM (
+			SELECT 1
+			FROM jobs
+			WHERE status = 'pending'
+			LIMIT $1
+		) sub
+	`, capLimit).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count pending job backlog: %w", err)
+	}
+	return count, nil
+}
+
+// QueueDepthStats returns aggregate job counts by status plus oldest pending age.
+func (r *Repository) QueueDepthStats(ctx context.Context) (QueueDepthStats, error) {
+	var st QueueDepthStats
+	err := r.pool.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE status = 'pending'),
+			COUNT(*) FILTER (WHERE status = 'leased'),
+			COUNT(*) FILTER (WHERE status = 'completed'),
+			COUNT(*) FILTER (WHERE status = 'dead_letter'),
+			COALESCE(EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE status = 'pending'))), 0)
+		FROM jobs
+	`).Scan(&st.Pending, &st.Leased, &st.Completed, &st.DeadLetter, &st.OldestPendingAgeSec)
+	if err != nil {
+		return QueueDepthStats{}, fmt.Errorf("query job queue depth stats: %w", err)
+	}
+	return st, nil
+}
+
 // ComputeBackoff returns bounded exponential backoff with symmetric jitter for attempt >= 1.
 func ComputeBackoff(attempt int, base, maxDelay time.Duration, jitterFraction float64) time.Duration {
 	if attempt < 1 {

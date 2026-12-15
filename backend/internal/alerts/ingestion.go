@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/LuckyTheGre8/IncidentIQ/backend/internal/audit"
@@ -23,17 +24,50 @@ const (
 	OutboxEventAlertIngested = "alert_event.ingested"
 	// JobTypeProcessAlertEvent identifies durable worker jobs for processing persisted alert events.
 	JobTypeProcessAlertEvent = "alert_event.process"
+
+	defaultMaxPendingJobs = 5000
+	defaultMaxBatchAlerts = maxAlertsPerWebhook
 )
+
+var (
+	// ErrBackpressureActive indicates the pending worker queue reached the configured backlog ceiling.
+	ErrBackpressureActive = errors.New("alert ingestion backpressure active: pending job queue limit exceeded")
+	// ErrBatchLimitExceeded indicates an Alertmanager batch exceeded the configured max alerts limit.
+	ErrBatchLimitExceeded = errors.New("webhook alert batch exceeds configured maximum size")
+)
+
+// IngestionMetricsSnapshot provides thread-safe counters for ingestion throughput and backpressure observability.
+type IngestionMetricsSnapshot struct {
+	RequestsTotal             int64 `json:"requests_total"`
+	BatchesRejectedTotal      int64 `json:"batches_rejected_total"`
+	BackpressureRejectedTotal int64 `json:"backpressure_rejected_total"`
+	AcceptedEventsTotal       int64 `json:"accepted_events_total"`
+	DeduplicatedEventsTotal   int64 `json:"deduplicated_events_total"`
+	LastPendingBacklog        int64 `json:"last_pending_backlog"`
+	LastBatchSize             int64 `json:"last_batch_size"`
+	MaxPendingJobs            int   `json:"max_pending_jobs"`
+	MaxBatchAlerts            int   `json:"max_batch_alerts"`
+}
 
 // IngestionService atomically validates, normalizes, deduplicates, and persists incoming alert events,
 // along with transactional outbox events, durable worker jobs, and audit records.
 type IngestionService struct {
-	pool     *pgxpool.Pool
-	alerts   *Repository
-	services *services.Repository
-	jobs     *jobs.Repository
-	audit    *audit.Repository
-	logger   *slog.Logger
+	pool           *pgxpool.Pool
+	alerts         *Repository
+	services       *services.Repository
+	jobs           *jobs.Repository
+	audit          *audit.Repository
+	logger         *slog.Logger
+	maxPendingJobs int
+	maxBatchAlerts int
+
+	requestsTotal             atomic.Int64
+	batchesRejectedTotal      atomic.Int64
+	backpressureRejectedTotal atomic.Int64
+	acceptedEventsTotal       atomic.Int64
+	deduplicatedEventsTotal   atomic.Int64
+	lastPendingBacklog        atomic.Int64
+	lastBatchSize             atomic.Int64
 }
 
 // NewIngestionService constructs a transactional Alertmanager ingestion service.
@@ -49,12 +83,45 @@ func NewIngestionService(
 		logger = slog.Default()
 	}
 	return &IngestionService{
-		pool:     pool,
-		alerts:   alertsRepo,
-		services: servicesRepo,
-		jobs:     jobsRepo,
-		audit:    auditRepo,
-		logger:   logger,
+		pool:           pool,
+		alerts:         alertsRepo,
+		services:       servicesRepo,
+		jobs:           jobsRepo,
+		audit:          auditRepo,
+		logger:         logger,
+		maxPendingJobs: defaultMaxPendingJobs,
+		maxBatchAlerts: defaultMaxBatchAlerts,
+	}
+}
+
+// ConfigureControls updates bounded batch and queue backpressure thresholds on the ingestion service.
+func (s *IngestionService) ConfigureControls(maxPendingJobs, maxBatchAlerts int) {
+	if s == nil {
+		return
+	}
+	if maxPendingJobs > 0 {
+		s.maxPendingJobs = maxPendingJobs
+	}
+	if maxBatchAlerts > 0 && maxBatchAlerts <= maxAlertsPerWebhook {
+		s.maxBatchAlerts = maxBatchAlerts
+	}
+}
+
+// MetricsSnapshot returns atomic ingestion throughput and backpressure counters.
+func (s *IngestionService) MetricsSnapshot() IngestionMetricsSnapshot {
+	if s == nil {
+		return IngestionMetricsSnapshot{}
+	}
+	return IngestionMetricsSnapshot{
+		RequestsTotal:             s.requestsTotal.Load(),
+		BatchesRejectedTotal:      s.batchesRejectedTotal.Load(),
+		BackpressureRejectedTotal: s.backpressureRejectedTotal.Load(),
+		AcceptedEventsTotal:       s.acceptedEventsTotal.Load(),
+		DeduplicatedEventsTotal:   s.deduplicatedEventsTotal.Load(),
+		LastPendingBacklog:        s.lastPendingBacklog.Load(),
+		LastBatchSize:             s.lastBatchSize.Load(),
+		MaxPendingJobs:            s.maxPendingJobs,
+		MaxBatchAlerts:            s.maxBatchAlerts,
 	}
 }
 
@@ -71,6 +138,38 @@ func (s *IngestionService) IngestAlertmanagerWebhook(
 		return WebhookIngestResult{}, errors.New("ingestion service dependencies unavailable")
 	}
 
+	s.requestsTotal.Add(1)
+	s.lastBatchSize.Store(int64(len(payload.Alerts)))
+
+	batchLimit := s.maxBatchAlerts
+	if batchLimit <= 0 || batchLimit > maxAlertsPerWebhook {
+		batchLimit = maxAlertsPerWebhook
+	}
+	if len(payload.Alerts) > batchLimit {
+		s.batchesRejectedTotal.Add(1)
+		return WebhookIngestResult{}, fmt.Errorf("%w: received %d alerts, max %d", ErrBatchLimitExceeded, len(payload.Alerts), batchLimit)
+	}
+
+	maxPending := s.maxPendingJobs
+	if maxPending <= 0 {
+		maxPending = defaultMaxPendingJobs
+	}
+	backlog, bErr := s.jobs.CountPendingBacklog(ctx, maxPending)
+	if bErr != nil {
+		return WebhookIngestResult{}, fmt.Errorf("check ingestion backlog: %w", bErr)
+	}
+	s.lastPendingBacklog.Store(int64(backlog))
+	if backlog >= maxPending {
+		s.backpressureRejectedTotal.Add(1)
+		s.logger.Warn("alert ingestion rejected due to queue backpressure",
+			slog.String("request_id", requestID),
+			slog.String("organization_id", target.OrganizationID.String()),
+			slog.Int("pending_backlog", backlog),
+			slog.Int("max_pending_jobs", maxPending),
+		)
+		return WebhookIngestResult{}, fmt.Errorf("%w: pending=%d max=%d", ErrBackpressureActive, backlog, maxPending)
+	}
+
 	result := WebhookIngestResult{
 		Status:         "accepted",
 		OrganizationID: target.OrganizationID,
@@ -78,16 +177,23 @@ func (s *IngestionService) IngestAlertmanagerWebhook(
 	}
 
 	err := database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		serviceCache := make(map[string]*uuid.UUID)
 		for _, rawAlert := range payload.Alerts {
 			norm := NormalizeAlert(rawAlert)
 
 			var serviceID *uuid.UUID
 			if s.services != nil && norm.ServiceSlug != "" {
-				resolvedID, svcErr := s.services.ResolveServiceIDTx(ctx, tx, target.OrganizationID, norm.ServiceSlug, norm.Environment)
-				if svcErr != nil {
-					return fmt.Errorf("resolve service identity: %w", svcErr)
+				cacheKey := norm.ServiceSlug + "|" + norm.Environment
+				if cached, hit := serviceCache[cacheKey]; hit {
+					serviceID = cached
+				} else {
+					resolvedID, svcErr := s.services.ResolveServiceIDTx(ctx, tx, target.OrganizationID, norm.ServiceSlug, norm.Environment)
+					if svcErr != nil {
+						return fmt.Errorf("resolve service identity: %w", svcErr)
+					}
+					serviceCache[cacheKey] = resolvedID
+					serviceID = resolvedID
 				}
-				serviceID = resolvedID
 			}
 
 			ev, created, recErr := s.alerts.RecordEventTx(ctx, tx, target.OrganizationID, RecordEventParams{
@@ -187,6 +293,8 @@ func (s *IngestionService) IngestAlertmanagerWebhook(
 		return WebhookIngestResult{}, err
 	}
 
+	s.acceptedEventsTotal.Add(int64(result.Accepted))
+	s.deduplicatedEventsTotal.Add(int64(result.Deduplicated))
 	s.logger.Info("alertmanager webhook ingested",
 		slog.String("request_id", requestID),
 		slog.String("organization_id", target.OrganizationID.String()),
